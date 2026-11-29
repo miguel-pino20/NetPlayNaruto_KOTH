@@ -423,6 +423,7 @@ class Backend(DiscordMixin):
         self.started_at: float | None = None
         self.last_cmd = ""
         self.session_role = ""
+        self.restart_state = {}
         self.stop_file = Path(os.environ.get("TEMP", str(HERE))) / f"un5_stop_{os.getpid()}.flag"
         self.online_rooms: list = []
         self.online_error = ""
@@ -486,6 +487,7 @@ class Backend(DiscordMixin):
         cmd = base + args
         self.last_cmd = subprocess.list2cmdline(cmd)
         self.phase, self.ping = "", None
+        self.restart_state = {}
         self.proc = subprocess.Popen(cmd, cwd=str(project), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                                      bufsize=1, env={**self._env(), **(session_env or {})}, creationflags=self._flags())
@@ -501,6 +503,15 @@ class Backend(DiscordMixin):
 
     def _observe(self, line: str, proc=None):
         """Fase e ping reais da partida, lidos da saida do netplay.py."""
+        if line.startswith('PVP_RESTART_STATE '):
+            if proc is self.proc:
+                try:
+                    state = json.loads(line.removeprefix('PVP_RESTART_STATE '))
+                    if isinstance(state, dict) and isinstance(state.get('id'), str):
+                        self.restart_state = state
+                except ValueError:
+                    pass
+            return True
         if line.startswith('KOTH_STATE '):
             try:
                 state = json.loads(line[len('KOTH_STATE '):])

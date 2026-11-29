@@ -99,6 +99,8 @@ def main():
                     else:
                         terminal_message = line
                         report('waiting', line)
+                elif line.startswith('PVP_RESTART_STATE '):
+                    continue
                 elif line.startswith('PVP_RESTART '):
                     phase = line.split()[-1]
                     message = MESSAGES.get(phase, 'Partida activa.')

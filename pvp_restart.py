@@ -73,6 +73,7 @@ class Restart:
         if status != self.published:
             write_json(self.status_file, status, private=True)
             self.published = status
+            print('PVP_RESTART_STATE ' + json.dumps(status), flush=True)
             print('PVP_RESTART ' + self.phase, flush=True)
 
     def send(self, kind, nonce=EMPTY, session=None):

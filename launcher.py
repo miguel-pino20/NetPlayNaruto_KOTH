@@ -19,6 +19,7 @@ import math
 import os
 import queue
 import re
+import sys
 import shutil
 import tempfile
 import threading
@@ -160,6 +161,7 @@ class Launcher(tk.Tk):
         self._refresh_account()
         self.backend.acct_restore()
         self.after(80, self._drain)
+        self.after(120, self._poll_pvp_controls)
         self.after(600, self._rooms_tick)
         self._set_status("READY", MUTED)
         self._log(tr("log.server", addr=SERVER_ADDR), "dim")
@@ -1106,13 +1108,13 @@ class Launcher(tk.Tk):
                                    state="disabled")
         self.stop_btn.pack(fill="x")
         self.restart_panel = tk.Frame(self.play_actions, bg=PANEL)
-        self.restart_message = tk.Label(self.restart_panel, bg=PANEL, fg=TEXT)
-        self.restart_message.pack(fill="x")
+        self.restart_message = tk.Label(self.restart_panel, bg=PANEL, fg=TEXT, wraplength=268)
         self.restart_buttons = {}
         for action in ('request', 'accept', 'reject'):
             self.restart_buttons[action] = PillButton(
                 self.restart_panel, text=tr('restart.' + action), command=lambda action=action: self._restart_action(action))
         self.restart_status = {}
+        self.restart_dialog = None
         self.pvp_watch_pending = False
         if not hasattr(self, 'pvp_allow_spectators'):
             self.pvp_allow_spectators = tk.BooleanVar(self, value=True)
@@ -1343,7 +1345,14 @@ class Launcher(tk.Tk):
         elif not self.stop_btn.winfo_manager():
             self.stop_btn.pack(fill='x')
 
-    def _refresh_restart(self):
+    def _poll_pvp_controls(self):
+        try:
+            self._refresh_restart()
+            self._refresh_spectator_controls()
+        finally:
+            self.after(120, self._poll_pvp_controls)
+
+    def _refresh_spectator_controls(self):
         if self.section.get() == 'casual':
             if not self.pvp_spectator_panel.winfo_manager():
                 self.pvp_spectator_panel.pack(fill='x', pady=(6, 0))
@@ -1354,22 +1363,68 @@ class Launcher(tk.Tk):
             self.pvp_copy_button.configure(state='normal' if invite else 'disabled')
         else:
             self.pvp_spectator_panel.pack_forget()
-        status = (pvp_restart.read(pvp_restart.paths(self.backend.stop_file)[0])
-                  if self.backend.running and self.backend.session_role in ('host', 'guest') else {})
+
+    def _refresh_restart(self):
+        active_pvp = self.backend.running and self.backend.session_role in ('host', 'guest')
+        status = self.backend.restart_state if active_pvp else {}
+        if active_pvp and not status:
+            status = pvp_restart.read(pvp_restart.paths(self.backend.stop_file)[0])
+        if self.section.get() == 'casual' and not status:
+            status = {'phase': 'unavailable' if active_pvp else 'idle'}
         if status == self.restart_status:
             return
-        self.restart_status = status
         phase = status.get('phase')
-        if not phase or phase == 'unavailable':
+        if self.restart_dialog is not None:
+            self.restart_dialog.destroy()
+            self.restart_dialog = None
+        if not phase:
             self.restart_panel.pack_forget()
+            self.restart_status = status
             return
-        self.restart_panel.pack(fill='x', pady=(6, 0))
+        self.restart_panel.pack(fill='x', pady=(6, 0), after=self.stop_btn)
         message = status.get('detail') or phase
-        self.restart_message.configure(text=tr('restart.' + message) if message in pvp_restart.MESSAGES else '')
+        if phase == 'unavailable':
+            message = phase
+        if message in pvp_restart.MESSAGES or message == 'unavailable':
+            self.restart_message.configure(text=tr('restart.' + message))
+            self.restart_message.pack(fill='x')
+        else:
+            self.restart_message.pack_forget()
         for action, button in self.restart_buttons.items():
             button.pack_forget()
-            if (phase == 'ready' and action == 'request') or (phase == 'incoming' and action != 'request'):
+            if phase == 'incoming' and action != 'request':
                 button.pack(side='left', fill='x', expand=True)
+            elif phase in ('idle', 'unavailable', 'ready') and action == 'request':
+                button.configure(state='normal' if phase == 'ready' else 'disabled')
+                button.pack(side='left', fill='x', expand=True)
+
+        self.restart_status = status
+        if phase == 'incoming':
+            self._show_restart_request()
+
+    def _show_restart_request(self):
+        dialog = tk.Toplevel(self, bg=PANEL, padx=18, pady=14)
+        self.restart_dialog = dialog
+        dialog.title(tr('restart.request'))
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        tk.Label(dialog, text=tr('restart.incoming'), bg=PANEL, fg=TEXT).pack(pady=(0, 10))
+        buttons = tk.Frame(dialog, bg=PANEL)
+        buttons.pack(fill='x')
+
+        def dismiss():
+            dialog.destroy()
+            self.restart_dialog = None
+
+        def respond(action):
+            self._restart_action(action)
+            dismiss()
+
+        dialog.protocol('WM_DELETE_WINDOW', dismiss)
+        for action in ('accept', 'reject'):
+            PillButton(buttons, text=tr('restart.' + action),
+                       command=lambda action=action: respond(action)).pack(side='left', fill='x', expand=True)
+        dialog.lift()
 
     def copy_pvp_invite(self):
         try:
@@ -1439,7 +1494,8 @@ class Launcher(tk.Tk):
 
     def _restart_action(self, action):
         status = self.restart_status
-        if not status or not self.backend.running:
+        expected_phase = 'ready' if action == 'request' else 'incoming'
+        if status.get('phase') != expected_phase or not self.backend.running:
             return
         try:
             pvp_restart.command(self.backend.stop_file, action, status)
@@ -1787,6 +1843,7 @@ class Launcher(tk.Tk):
         self._log(f"\n▶ {label}", "info")
         self._set_status("STARTING", BLUE)
         self._set_buttons(True)
+        self._refresh_restart()
 
     def _args(self, action, state=None):
         try:
@@ -2413,12 +2470,13 @@ class Launcher(tk.Tk):
             pass
         except Exception as exc:                          # noqa: BLE001 - nunca derruba o loop
             self._log(tr("log.ui_err", exc=exc), "error")
-        self._refresh_restart()
         self.after(80, self._drain)
 
     def _on_line(self, line):
         if line.startswith('PVP_RESTART '):
             phase = line.split()[-1]
+            if sys.platform == 'win32':
+                print(f'PvP restart worker: {phase}', flush=True)
             if phase == 'incoming':
                 self.bell()
             return

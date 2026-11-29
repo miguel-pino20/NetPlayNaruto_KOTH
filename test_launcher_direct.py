@@ -45,6 +45,15 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertEqual(parsed.bind_port, 0)
         self.assertFalse(parsed.fetch_state)
 
+    def test_launcher_receives_restart_status_from_the_current_worker(self):
+        backend = core.Backend()
+        backend.proc = object()
+        status = '{"phase":"incoming","id":"ab","detail":""}'
+        self.assertTrue(backend._observe('PVP_RESTART_STATE ' + status, object()))
+        self.assertEqual(backend.restart_state, {})
+        self.assertTrue(backend._observe('PVP_RESTART_STATE ' + status, backend.proc))
+        self.assertEqual(backend.restart_state, {'phase': 'incoming', 'id': 'ab', 'detail': ''})
+
     def test_zerotier_metadata_only_reveals_state_tag(self):
         server = statesync.StateServer(self.state, 0, bind='127.0.0.1', metadata_only=True)
         self.addCleanup(server.close)
