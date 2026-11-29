@@ -422,13 +422,13 @@ class MobileApp(App):
     def export_state(self):
         self.export_match_state(self.export_game.text)
 
-    def export_match_state(self, game, variant=None):
+    def export_match_state(self, game):
         if platform != 'android':
             self.say('Guardar en Descargas está disponible en Android 10 o posterior.')
             return
         from downloads import download_state
         self.say('Descargando y verificando estado {game}…', game=game.upper())
-        self.run_job(lambda: download_state(self.user_data_dir, game, variant=variant), self.say)
+        self.run_job(lambda: download_state(self.user_data_dir, game), self.say)
 
     def export_koth_state(self):
         from koth_client import KOTH_STATES
@@ -436,8 +436,8 @@ class MobileApp(App):
         event = self.koth_choices.get(self.koth_selected_id)
         if not event or self.koth_events_url != self.inputs['koth_url'].text.strip().rstrip('/'):
             return
-        game, variant = KOTH_STATES.get(event.get('match_state'), (self.koth_game.text, None))
-        self.export_match_state(game, variant)
+        game, _ = KOTH_STATES.get(event.get('match_state'), (self.koth_game.text, None))
+        self.export_match_state(game)
 
     def test_pine(self):
         slot = self.inputs['pine_slot'].text
@@ -615,7 +615,7 @@ class MobileApp(App):
             if fixture:
                 match = KOTH_STATES.get(fixture.get('match_state'))
                 if match:
-                    prepare_files(self.user_data_dir, match[0], variant=match[1])
+                    prepare_files(self.user_data_dir, match[0])
                 else:
                     prepare_files(self.user_data_dir, game)
             return fixture
@@ -727,13 +727,11 @@ class MobileApp(App):
         self.label_in(content, 'Estado de partida', 14, 26)
         state = Spinner(size_hint_y=None, height=dp(44))
         content.add_widget(state)
-        variants = {'standard': 'Netplay', 'original': 'Netplay',
-                    'transformed': 'Personajes transformados', 'audio20': 'Volumen al 20 %'}
         labels = {}
 
         def update_states(*_):
             labels.clear()
-            labels.update((tr(variants[variant]), key) for key, (supported_game, variant) in KOTH_STATES.items()
+            labels.update((tr('Netplay'), key) for key, (supported_game, _) in KOTH_STATES.items()
                           if supported_game == game.text.lower())
             state.values = tuple(labels)
             state.text = state.values[0]
@@ -865,7 +863,7 @@ class MobileApp(App):
             if platform == 'android':
                 match = KOTH_STATES.get(result['event'].get('match_state'))
                 if match:
-                    config.update(game=match[0], variant=match[1])
+                    config.update(game=match[0])
                 self.launch_mobile_service(dict(config, koth_ticket=result['ticket']), return_to_game=False)
 
         self.run_job(lambda: enroll(url, event, name, store, netplay_session=session,
@@ -987,7 +985,7 @@ class MobileApp(App):
                   'nick': (self.account.account or {}).get('nick') or (('Android P1' if role == 'host' else 'Android P2') if transport == 'server' else ('Player1' if role == 'host' else 'Player2')),
                   'overlay': self.overlay.active,
                   'stop_file': str(Path(self.user_data_dir) / 'host.stop')}
-        self.run_job(lambda: prepare_files(self.user_data_dir, game, relay=transport == 'server'),
+        self.run_job(lambda: prepare_files(self.user_data_dir, game),
                      lambda _: self.launch_mobile_service(config))
 
     def active_mobile_session(self):

@@ -1,25 +1,17 @@
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 from mobile.downloads import download_state
 
 
 class DownloadExportTests(unittest.TestCase):
-    def test_koth_export_uses_event_variant_and_keeps_its_own_filename(self):
-        with patch('mobile.host.prepare_files', return_value=('/state', '/symbols')) as prepare, \
-                patch('mobile.downloads.publish_state', return_value=('/Downloads', True)) as publish:
-            message = download_state('/private', 'un6', variant='transformed')
-        prepare.assert_called_once_with(Path('/private/export'), 'un6', variant='transformed')
-        publish.assert_called_once_with('/state', 'UN6-Netplay-transformed.p2s')
-        self.assertIn('/Downloads/UN6-Netplay-transformed.p2s', message)
-
     def test_explicit_export_uses_selected_game_and_reports_location(self):
         with patch('mobile.host.prepare_files', return_value=('/private/state', '/private/symbols')) as prepare, \
                 patch('mobile.downloads.publish_state', return_value=('/storage/emulated/0/Download/NarutoNetplay', True)) as publish:
             message = download_state('/private', 'un6')
         prepare.assert_called_once_with('/private', 'un6')
-        publish.assert_called_once_with('/private/state', 'UN6-Netplay.p2s')
-        self.assertIn('/Download/NarutoNetplay/UN6-Netplay.p2s', message)
+        publish.assert_called_once_with('/private/state', 'UN6-Netplay-original.p2s')
+        self.assertIn('/Download/NarutoNetplay/UN6-Netplay-original.p2s', message)
+        self.assertIn('slot 1 de ARMSX2', message)
         self.assertIn('no modifica el emulador', message)
 
     def test_cached_export_is_reported_as_verified(self):

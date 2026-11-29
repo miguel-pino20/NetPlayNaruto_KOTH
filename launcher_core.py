@@ -52,9 +52,7 @@ import urllib.request
 from pathlib import Path
 
 from i18n import tr
-from netlink import (DEFAULT_SERVER, DEFAULT_API_URL, UN6_AUDIO20_STATE_TAG,
-                     UN6_ORIGINAL_STATE_TAG,
-                     UN6_PORTAL_STATE_TAG, UN6_PORTAL_SYMBOLS_TAG, default_file, un6_state_catalog)
+from netlink import DEFAULT_SERVER, DEFAULT_API_URL, UN6_ORIGINAL_STATE_TAG, UN6_ORIGINAL_SYMBOLS_TAG, default_file
 from appdata import CONFIG_FILE, DATA_DIR, STATE_NAME, STATE_PATH, SYMBOLS_PATH, write_json      # noqa: F401
 from discord_auth import (UA, ssl_context, AccountError, DiscordMixin, account_game_nick, api_call,   # noqa: F401
                           fetch_avatar)
@@ -85,7 +83,7 @@ AVATAR_RETRY = 30.0                                    # s ate tentar baixar de 
 DEFAULTS = dict(mode="host", control="p1", room_id="", ignore_desync=False, state_dir="", lang="", show_background=True,
                 hill_url="", hill_address="", hill_ticket="", hill_event_id="", hill_player_name="", hill_spectators=True, hill_transport="zerotier",
                 zerotier_address="", zerotier_host="", zerotier_role="host", background_id="",
-                character_id="", character_version="", pvp_game="UN6", zerotier_state="standard")
+                character_id="", character_version="", pvp_game="UN6")
 
 # Valores fixos (antes eram campos na tela).
 FIXED = dict(pine_slot="28011", save_slot="1", load_slot="9", auto_copy=True, auto_load=True, fetch_state=True)
@@ -693,7 +691,7 @@ class Backend(DiscordMixin):
         finally:
             tmp.unlink(missing_ok=True)
 
-    def sync_default(self, game="un5", *, relay=False):
+    def sync_default(self, game="un5"):
         """Baixa o save state (e o symbols.json, se nao for o dono) do servidor quando o local for diferente.
         Roda em thread; evento: ("sync", ok, texto)."""
         admin = self.is_admin()
@@ -701,30 +699,19 @@ class Backend(DiscordMixin):
         def work():
             try:
                 try:
-                    info = api_call(SERVER_URL, "GET", "/default" + game_q(game))
+                    info = {} if game == "un6" else api_call(SERVER_URL, "GET", "/default")
                 except AccountError as exc:
                     if exc.code == 404:
                         raise AccountError(tr("err.no_default")) from None
                     raise
                 state_p, sym_p = game_paths(game)
-                wanted = [("state", state_p)] + ([] if admin else [("symbols", sym_p)])
+                wanted = [("state", state_p)] + ([] if admin and game != "un6" else [("symbols", sym_p)])
                 for kind, dest in wanted:
-                    url, want = default_file(SERVER_URL, game, kind, info, relay=relay)
+                    url, want = default_file(SERVER_URL, game, kind, info)
                     if not want:
                         raise AccountError(tr("err.no_kind", kind=kind))
                     local = state_tag(dest) if dest.is_file() else ""
                     if local != want:
-                        bundled = HERE / "saves" / "UN6-partida-audio-20.p2s"
-                        if (kind == "state" and want == UN6_AUDIO20_STATE_TAG
-                                and bundled.is_file() and state_tag(bundled) == want):
-                            dest.parent.mkdir(parents=True, exist_ok=True)
-                            tmp = dest.with_suffix(".part")
-                            try:
-                                shutil.copyfile(bundled, tmp)
-                                os.replace(tmp, dest)
-                            finally:
-                                tmp.unlink(missing_ok=True)
-                            continue
                         self.q.put(("line", tr("log.dl_default", kind=kind)))
                         self._download(url, dest, want)
                 self.q.put(("sync", True, ""))
@@ -741,54 +728,29 @@ class Backend(DiscordMixin):
 
             try:
                 game = cfg['game']
-                choices = un6_state_catalog(SERVER_URL) if game == 'un6' else {}
-                key = cfg.get('zerotier_state', 'standard') if role == 'host' else None
-                selected = choices.get(key)
-                tag = announced_tag
-                if role == 'guest' and tag is None:
-                    try:
-                        tag = advertised_tag(cfg['zerotier_host'], int(HOST_PORT))
-                    except StateError:
-                        pass
+                metadata = {} if game == 'un6' else api_call(SERVER_URL, 'GET', '/default')
+                url, tag = default_file(SERVER_URL, game, 'state', metadata)
+                room_tag = announced_tag
                 if role == 'guest':
-                    selected = next((entry for entry in choices.values() if entry[1] == tag), None)
-                metadata = {} if selected else api_call(SERVER_URL, "GET", "/default" + game_q(game))
-                standard = default_file(SERVER_URL, game, "state", metadata, relay=True)
-                if role == 'host':
-                    url, tag = selected or standard
-                elif selected:
-                    url, tag = selected
-                else:
-                    if tag is None:
-                        # Older hosts use the existing ZeroTier default.
-                        url, tag = standard
-                        if (game == 'un6' and tag == UN6_ORIGINAL_STATE_TAG
-                                and metadata.get('symbols') == UN6_PORTAL_SYMBOLS_TAG):
-                            url, tag = choices['transformed']
-                    else:
-                        url, known_tag = standard
-                        if tag != known_tag:
-                            raise AccountError(tr("zt.state_unknown"))
+                    if room_tag is None:
+                        try:
+                            room_tag = advertised_tag(cfg['zerotier_host'], int(HOST_PORT))
+                        except StateError:
+                            pass
+                    if room_tag is not None and room_tag != tag:
+                        raise AccountError(tr('zt.original_required' if game == 'un6' else 'zt.state_unknown'))
                 if not tag:
                     raise AccountError(tr("err.no_kind", kind="state"))
                 state_p, symbols_p = game_paths(game)
                 cached = state_p.with_name(f'{state_p.stem}-{tag}.p2s')
                 local_states = [cached, state_p]
-                if tag == UN6_AUDIO20_STATE_TAG:
-                    local_states.append(HERE / 'saves' / 'UN6-partida-audio-20.p2s')
-                elif tag == UN6_PORTAL_STATE_TAG:
-                    local_states.append(state_p.with_name('UN6-partida-despertar.p2s'))
                 state = next((path for path in local_states if path.is_file() and state_tag(path) == tag), None)
                 if state is None:
                     self.q.put(("line", tr("log.dl_default", kind="state")))
                     self._download(url, cached, tag)
                     state = cached
 
-                if selected or tag in (UN6_PORTAL_STATE_TAG, UN6_AUDIO20_STATE_TAG):
-                    symbols_tag = UN6_PORTAL_SYMBOLS_TAG
-                    symbols_url = f'{SERVER_URL}/blob/{symbols_tag}'
-                else:
-                    symbols_url, symbols_tag = default_file(SERVER_URL, game, "symbols", metadata)
+                symbols_url, symbols_tag = default_file(SERVER_URL, game, 'symbols', metadata)
                 if not symbols_tag:
                     raise AccountError(tr("err.no_kind", kind="symbols"))
                 cached_symbols = symbols_p.with_name(f'{symbols_p.stem}-{symbols_tag}.json')
@@ -820,6 +782,10 @@ class Backend(DiscordMixin):
 
         def work():
             try:
+                if game == 'un6' and (state_tag(state_p) != UN6_ORIGINAL_STATE_TAG
+                                      or state_tag(symbols) != UN6_ORIGINAL_SYMBOLS_TAG):
+                    self.q.put(("publish", False, tr("zt.original_required")))
+                    return
                 for kind, path in (("symbols", symbols), ("state", state_p)):
                     req = urllib.request.Request(
                         f"{SERVER_URL}/default/{kind}{game_q(game)}", data=Path(path).read_bytes(), method="PUT",

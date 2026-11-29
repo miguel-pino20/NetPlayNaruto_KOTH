@@ -16,8 +16,6 @@ LEGACY_HOSTS = (LEGACY_HOST, 'narutimateonline.sytes.net')
 KOTH_STATES = {
     'un5': ('un5', 'standard'),
     'un6': ('un6', 'original'),
-    'un6-transformed': ('un6', 'transformed'),
-    'un6-audio20': ('un6', 'audio20'),
 }
 
 

@@ -66,7 +66,9 @@ abierto con el juego y PINE habilitado.
 
 La conexión usa UDP 47400 para la partida y UDP multicast 47403 para descubrir
 salas en la red seleccionada. El launcher comprueba y descarga el estado y los
-símbolos antes de iniciar. **Detener** termina la sesión.
+símbolos antes de iniciar. UN6 usa el estado original de Netplay en PvP, KOTH y torneos.
+El launcher lo carga en el **slot 9 de PCSX2**. En Android se instala
+en el **slot 1 de ARMSX2**. **Detener** termina la sesión.
 
 En **Jugar → PvP**, la pestaña **Netplay** muestra las salas del servidor en línea.
 **Rey de la Colina** incluye el acceso por código personal. En **Torneos**

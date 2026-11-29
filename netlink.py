@@ -18,34 +18,15 @@ MAGIC = b"UN5\xfe"
 DEFAULT_PORT = 47500
 DEFAULT_SERVER = '137.131.158.54:47500'
 DEFAULT_API_URL = 'https://un5netplay.duckdns.org'
-UN6_PORTAL_STATE_URL = 'https://narutimateonline.servegame.com/descargas/un6/'
-UN6_PORTAL_STATE_TAG = '391a68957bb8a006'
 UN6_ORIGINAL_STATE_TAG = '613a17e2973ea6a8'
-UN6_PORTAL_SYMBOLS_TAG = 'e785298325987dad'
-UN6_AUDIO20_STATE_URL = UN6_PORTAL_STATE_URL + 'audio-20/'
-UN6_AUDIO20_STATE_TAG = 'd554ec9e312b8686'
+UN6_ORIGINAL_SYMBOLS_TAG = 'e785298325987dad'
 
 
-def un6_state_catalog(api_url):
-    return {
-        'original': (f'{api_url}/blob/{UN6_ORIGINAL_STATE_TAG}', UN6_ORIGINAL_STATE_TAG),
-        'transformed': (UN6_PORTAL_STATE_URL, UN6_PORTAL_STATE_TAG),
-        'audio20': (UN6_AUDIO20_STATE_URL, UN6_AUDIO20_STATE_TAG),
-    }
-
-
-def default_file(api_url, game, kind, metadata, *, relay=False):
-    """Resolve the shared UN6 state while respecting the relay's advertised tag."""
-    query = '?game=un6' if game == 'un6' else ''
-    tag = metadata.get(kind)
-    if game == 'un6' and kind == 'state' and metadata.get('symbols') == UN6_PORTAL_SYMBOLS_TAG:
-        if tag == UN6_AUDIO20_STATE_TAG or (
-            not relay and tag in (UN6_ORIGINAL_STATE_TAG, UN6_PORTAL_STATE_TAG)
-        ):
-            return UN6_AUDIO20_STATE_URL, UN6_AUDIO20_STATE_TAG
-        if tag == UN6_PORTAL_STATE_TAG:
-            return UN6_PORTAL_STATE_URL, UN6_PORTAL_STATE_TAG
-    return f'{api_url}/default/{kind}{query}', tag
+def default_file(api_url, game, kind, metadata):
+    if game == 'un6':
+        tag = {'state': UN6_ORIGINAL_STATE_TAG, 'symbols': UN6_ORIGINAL_SYMBOLS_TAG}[kind]
+        return f'{api_url}/blob/{tag}', tag
+    return f'{api_url}/default/{kind}', metadata.get(kind)
 
 
 class ServerError(Exception):

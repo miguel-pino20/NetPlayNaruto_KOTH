@@ -60,46 +60,47 @@ class DirectLauncherTests(unittest.TestCase):
         state, symbols = folder / 'UN6-partida.p2s', folder / 'symbols_un6.json'
         symbols.write_bytes(b'{}')
         symbols_tag = core.state_tag(symbols)
-        audio = b'audio at 20%'
-        audio_tag = hashlib.sha256(audio).hexdigest()[:16]
+        original = b'original'
+        original_tag = hashlib.sha256(original).hexdigest()[:16]
         metadata = {'state': 'a' * 16, 'symbols': symbols_tag}
         backend = core.Backend()
         config = dict(game='un6', zerotier_state='audio20', zerotier_host='192.168.195.237',
                       symbols_path=str(symbols))
 
         def download(url, dest, tag):
-            self.assertEqual(url, netlink.UN6_AUDIO20_STATE_URL)
-            self.assertEqual(tag, audio_tag)
-            dest.write_bytes(audio)
+            self.assertEqual(url, f'{core.SERVER_URL}/blob/{original_tag}')
+            self.assertEqual(tag, original_tag)
+            dest.write_bytes(original)
 
         with patch('launcher_core.game_paths', return_value=(state, symbols)), \
              patch('launcher_core.api_call', return_value=metadata) as defaults, \
-             patch('launcher_core.UN6_AUDIO20_STATE_TAG', audio_tag), \
-             patch('netlink.UN6_AUDIO20_STATE_TAG', audio_tag), \
-             patch('launcher_core.UN6_PORTAL_SYMBOLS_TAG', symbols_tag), \
-             patch('statesync.advertised_tag', return_value=audio_tag) as lookup, \
+             patch('netlink.UN6_ORIGINAL_STATE_TAG', original_tag), \
+             patch('netlink.UN6_ORIGINAL_SYMBOLS_TAG', symbols_tag), \
+             patch('statesync.advertised_tag', return_value=original_tag) as lookup, \
              patch.object(backend, '_download', side_effect=download) as downloads:
-            for role, room_tag in (('host', None), ('guest', audio_tag), ('guest', None)):
-                cfg = {**config, 'zerotier_state': 'audio20' if role == 'host' else 'standard'}
+            for role, room_tag in (('host', None), ('guest', original_tag), ('guest', None)):
+                cfg = dict(config)
                 backend.sync_zerotier_state(cfg, role, room_tag)
                 event = backend.q.get(timeout=2)
                 if event[0] == 'line':
                     event = backend.q.get(timeout=2)
                 self.assertEqual(event[:2], ('sync', True), event)
-                self.assertEqual(Path(cfg['state_file']).read_bytes(), audio)
+                self.assertEqual(Path(cfg['state_file']).read_bytes(), original)
                 self.assertEqual(Path(cfg['symbols_path']), symbols)
+            backend.sync_zerotier_state(config, 'guest', 'd554ec9e312b8686')
+            self.assertEqual(backend.q.get(timeout=2)[:2], ('sync', False))
             downloads.assert_called_once()
             defaults.assert_not_called()
             lookup.assert_called_once_with(config['zerotier_host'], 47400)
             self.assertFalse(state.exists())
 
-    def test_koth_transformed_event_downloads_both_files_with_an_empty_cache(self):
+    def test_koth_original_event_downloads_both_files_with_an_empty_cache(self):
         from koth_client import KOTH_STATES
 
         folder = Path(self.folder.name)
         state, symbols = folder / 'UN6-partida.p2s', folder / 'symbols_un6.json'
-        game, variant = KOTH_STATES['un6-transformed']
-        cfg = dict(game=game, zerotier_state=variant, symbols_path=str(symbols))
+        game, _ = KOTH_STATES['un6']
+        cfg = dict(game=game, symbols_path=str(symbols))
         backend = core.Backend()
         with patch('launcher_core.HERE', folder), patch('launcher_core.game_paths', return_value=(state, symbols)), \
                 patch('launcher_core.api_call') as defaults, patch.object(backend, '_download') as download:
@@ -111,24 +112,28 @@ class DirectLauncherTests(unittest.TestCase):
             self.assertEqual(event, ('sync', True, ''))
             defaults.assert_not_called()
             self.assertEqual([call.args for call in download.call_args_list], [
-                (netlink.UN6_PORTAL_STATE_URL, Path(cfg['state_file']), netlink.UN6_PORTAL_STATE_TAG),
-                (f'{core.SERVER_URL}/blob/{netlink.UN6_PORTAL_SYMBOLS_TAG}',
-                 Path(cfg['symbols_path']), netlink.UN6_PORTAL_SYMBOLS_TAG),
+                (f'{core.SERVER_URL}/blob/{netlink.UN6_ORIGINAL_STATE_TAG}', Path(cfg['state_file']), netlink.UN6_ORIGINAL_STATE_TAG),
+                (f'{core.SERVER_URL}/blob/{netlink.UN6_ORIGINAL_SYMBOLS_TAG}',
+                 Path(cfg['symbols_path']), netlink.UN6_ORIGINAL_SYMBOLS_TAG),
             ])
 
-    def test_koth_audio20_uses_packaged_state_and_symbols_with_an_empty_cache(self):
+    def test_public_un6_downloads_original_even_with_a_legacy_cache(self):
         folder = Path(self.folder.name)
         state, symbols = folder / 'UN6-partida.p2s', folder / 'symbols_un6.json'
-        cfg = dict(game='un6', zerotier_state='audio20', symbols_path=str(symbols))
+        state.write_bytes(b'old variant')
         backend = core.Backend()
         with patch('launcher_core.game_paths', return_value=(state, symbols)), \
                 patch('launcher_core.api_call') as defaults, patch.object(backend, '_download') as download:
-            backend.sync_zerotier_state(cfg, 'host')
-            self.assertEqual(backend.q.get(timeout=2), ('sync', True, ''))
-            defaults.assert_not_called()
-            download.assert_not_called()
-        self.assertEqual(core.state_tag(cfg['state_file']), netlink.UN6_AUDIO20_STATE_TAG)
-        self.assertEqual(core.state_tag(cfg['symbols_path']), netlink.UN6_PORTAL_SYMBOLS_TAG)
+            backend.sync_default('un6')
+            event = backend.q.get(timeout=2)
+            while event[0] == 'line':
+                event = backend.q.get(timeout=2)
+            self.assertEqual(event, ('sync', True, ''))
+        defaults.assert_not_called()
+        self.assertEqual([call.args for call in download.call_args_list], [
+            (f'{core.SERVER_URL}/blob/{netlink.UN6_ORIGINAL_STATE_TAG}', state, netlink.UN6_ORIGINAL_STATE_TAG),
+            (f'{core.SERVER_URL}/blob/{netlink.UN6_ORIGINAL_SYMBOLS_TAG}', symbols, netlink.UN6_ORIGINAL_SYMBOLS_TAG),
+        ])
 
     def test_listed_zerotier_host_enables_discovery_for_its_game(self):
         self.cfg.update(announce_zerotier=True, game='un6')
@@ -175,8 +180,8 @@ class DirectLauncherTests(unittest.TestCase):
             self.assertEqual(args[args.index('--server')+1], core.SERVER_ADDR)
             self.assertNotIn('--bind-address', args)
 
-    def test_un6_installs_the_selected_state_in_its_slot_without_saving_first(self):
-        args = SimpleNamespace(state=str(self.state), state_dir=self.folder.name, load_slot=9,
+    def test_un6_loads_original_in_slot_nine_and_rejects_legacy_state(self):
+        args = SimpleNamespace(state=str(self.state), state_dir=self.folder.name, load_slot=7,
                                pine_slot=28011, symbols='symbols_un6.json')
         with patch('netplay.Pine') as pine_class, patch('netplay.time.sleep'), \
              patch('netplay.core_link.resolve_base', return_value=(0, 0, {})), \
@@ -185,27 +190,23 @@ class DirectLauncherTests(unittest.TestCase):
             pine.game_id.return_value = 'SLUS-55606'
             pine.game_crc.return_value = '688C83D6'
             pine_core.return_value.frozen.return_value = True
-            for tag, slot in ((netlink.UN6_ORIGINAL_STATE_TAG, 9), (netlink.UN6_PORTAL_STATE_TAG, 8),
-                              (netlink.UN6_AUDIO20_STATE_TAG, 7)):
-                with self.subTest(slot=slot), patch('netplay.state_tag', return_value=tag):
-                    self.assertTrue(netplay.load_match_state(args))
-                    target = Path(self.folder.name) / f'SLUS-55606 (688C83D6).{slot:02d}.p2s'
-                    self.assertEqual(target.read_bytes(), self.state.read_bytes())
-                    pine.load_state.assert_called_with(slot)
+            with patch('netplay.state_tag', return_value='d554ec9e312b8686'):
+                self.assertFalse(netplay.load_match_state(args))
+                pine.load_state.assert_not_called()
+            with patch('netplay.state_tag', return_value=netlink.UN6_ORIGINAL_STATE_TAG):
+                self.assertTrue(netplay.load_match_state(args))
+            target = Path(self.folder.name) / 'SLUS-55606 (688C83D6).09.p2s'
+            self.assertEqual(target.read_bytes(), self.state.read_bytes())
+            pine.load_state.assert_called_once_with(9)
             pine.save_state.assert_not_called()
 
-    def test_un6_shared_state_and_relay_default_are_resolved_by_transport(self):
+    def test_un6_shared_state_ignores_legacy_server_metadata(self):
         api = 'https://example.test'
-        metadata = {'state': netlink.UN6_ORIGINAL_STATE_TAG, 'symbols': netlink.UN6_PORTAL_SYMBOLS_TAG}
-        audio = netlink.UN6_AUDIO20_STATE_URL, netlink.UN6_AUDIO20_STATE_TAG
-        self.assertEqual(netlink.default_file(api, 'un6', 'state', metadata), audio)
-        self.assertEqual(netlink.default_file(api, 'un6', 'state', metadata, relay=True),
-                         (api + '/default/state?game=un6', netlink.UN6_ORIGINAL_STATE_TAG))
+        metadata = {'state': 'd554ec9e312b8686'}
+        self.assertEqual(netlink.default_file(api, 'un6', 'state', metadata),
+                         (f'{api}/blob/{netlink.UN6_ORIGINAL_STATE_TAG}', netlink.UN6_ORIGINAL_STATE_TAG))
         self.assertEqual(netlink.default_file(api, 'un5', 'state', metadata),
-                         (api + '/default/state', netlink.UN6_ORIGINAL_STATE_TAG))
-        metadata['state'] = netlink.UN6_AUDIO20_STATE_TAG
-        self.assertEqual(netlink.default_file(api, 'un6', 'state', metadata, relay=True), audio)
-
+                         (f'{api}/default/state', metadata['state']))
 
 
 class NarutoRoomListingTests(unittest.TestCase):

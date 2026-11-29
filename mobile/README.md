@@ -14,12 +14,13 @@ pulsar **Descargar estado en Descargas**. La app descarga y verifica el estado,
 reutiliza la copia válida y guarda el archivo en:
 
 - `Descargas/NarutoNetplay/UN5-Netplay.p2s`
-- `Descargas/NarutoNetplay/UN6-Netplay.p2s`
+- `Descargas/NarutoNetplay/UN6-Netplay-original.p2s`
 
 No requiere PINE, emulador abierto, Discord, USB ni permiso de acceso general al
 almacenamiento. Usa MediaStore en Android 10 o posterior. El usuario se encarga
 de importar/copiar ese archivo a ARMSX2; el botón no modifica su configuración.
-El flujo de conexión sigue esperando el estado preparado en el slot 1.
+UN6 usa el estado original de Netplay en PvP, KOTH y torneos. Instálalo en
+el **slot 1 de ARMSX2** antes de jugar.
 
 ## Preparación y conexión (P1 o P2)
 

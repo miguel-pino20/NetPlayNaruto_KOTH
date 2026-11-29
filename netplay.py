@@ -273,8 +273,10 @@ def load_match_state(args):
         temporary = None
         try:
             if crc == '688C83D6':
-                slot = {netlink.UN6_ORIGINAL_STATE_TAG: 9, netlink.UN6_PORTAL_STATE_TAG: 8,
-                        netlink.UN6_AUDIO20_STATE_TAG: 7}.get(state_tag(state), slot)
+                if state_tag(state) != netlink.UN6_ORIGINAL_STATE_TAG:
+                    print('failed: UN6 requiere el estado original.')
+                    return False
+                slot = 9
             target = os.path.join(sdir, f'{serial} ({crc}).{slot:02d}.p2s')
             if os.path.abspath(state) != os.path.abspath(target):
                 with tempfile.NamedTemporaryFile(dir=sdir, suffix='.part', delete=False) as output:
@@ -709,6 +711,10 @@ def online_guest_fetch(args):
     args.delay = room['delay']
     if not getattr(args, 'fetch_state', False):
         return True
+    if (room['tag'] != netlink.UN6_ORIGINAL_STATE_TAG and args.state and os.path.isfile(args.state)
+            and state_tag(args.state) == netlink.UN6_ORIGINAL_STATE_TAG):
+        print('failed: UN6 requiere el estado original.')
+        return False
     for label, tag, path in (('match state', room['tag'], args.state), ('symbols.json', room['sym'], args.symbols)):
         if not path:
             print(f'failed: no path for the {label}.')
@@ -815,13 +821,7 @@ def online_open(args, core, is_host, tag, nick):
               f"state tag {tag}) ...")
         return node, None
     except (netlink.ServerError, OSError, AccountError, KeyError, ValueError) as error:
-        if (is_host and room is None and isinstance(error, netlink.ServerError)
-                and tag in (netlink.UN6_PORTAL_STATE_TAG, netlink.UN6_AUDIO20_STATE_TAG)
-                and "match state is not the server's default" in str(error)):
-            print(f'failed: el servidor de salas públicas aún no admite esta variante de UN6 ({tag}). '
-                  'Puedes usarla en ZeroTier.')
-        else:
-            print(f'failed: {error}')
+        print(f'failed: {error}')
         if is_host and room is not None and api is not None:
             try:
                 api.close_room(room['id'], room['token'])

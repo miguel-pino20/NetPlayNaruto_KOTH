@@ -69,15 +69,12 @@ TRANSLATIONS = {
     'El precio cambió. Actualiza la tienda antes de comprar.': (
         'The price changed. Refresh the store before buying.', 'O preço mudou. Atualize a loja antes de comprar.'),
     'Artículo añadido a tu colección.': ('Item added to your collection.', 'Item adicionado à sua coleção.'),
-    'Original · Slot 1': ('Original · Slot 1', 'Original · Slot 1'),
-    'Personajes transformados · Slot 2': ('Transformed characters · Slot 2', 'Personagens transformados · Slot 2'),
-    'Volumen al 20 % · Slot 3': ('Volume at 20% · Slot 3', 'Volume a 20% · Slot 3'),
-    'UN6: Original en el slot 1, Personajes transformados en el slot 2 y Volumen al 20 % en el slot 3. UN5 usa el slot 1.': (
-        'UN6: Original in slot 1, Transformed characters in slot 2, and Volume at 20% in slot 3. UN5 uses slot 1.',
-        'UN6: Original no slot 1, Personagens transformados no slot 2 e Volume a 20% no slot 3. UN5 usa o slot 1.'),
+    'Para ZeroTier, instala el estado original de UN6 en el slot 1 de ARMSX2.': (
+        'For ZeroTier, install the original UN6 save state in ARMSX2 slot 1.',
+        'Para o ZeroTier, instale o estado original de UN6 no slot 1 do ARMSX2.'),
+    'UN6 requiere el estado original.': (
+        'UN6 requires the original save state.', 'UN6 exige o estado original.'),
     'Instálalo en el slot {slot} de ARMSX2.': ('Install it in ARMSX2 slot {slot}.', 'Instale no slot {slot} do ARMSX2.'),
-    'Instálalo en el slot que corresponda a su variante en ARMSX2.': (
-        'Install it in the ARMSX2 slot for that variant.', 'Instale no slot do ARMSX2 correspondente à variante.'),
     'La descarga no modifica el emulador.': ('Downloading leaves the emulator files untouched.', 'O download não modifica o emulador.'),
     'Falta el estado compartido preparado en el slot {slot} de ARMSX2.': (
         'The prepared save state is missing from ARMSX2 slot {slot}.',
@@ -896,9 +893,9 @@ _HELP_CONTENT = (
             ('En Netplay abre Ajustes → Estado compartido para ARMSX2, elige UN5 o UN6 y pulsa Descargar estado en Descargas. El archivo .p2s queda en Descargas/NarutoNetplay.',
              'In Netplay, open Settings → Shared state for ARMSX2, select UN5 or UN6, and tap Download state to Downloads. The .p2s file will be in Downloads/NarutoNetplay.',
              'No Netplay, abra Configurações → Estado compartilhado para ARMSX2, escolha UN5 ou UN6 e toque em Baixar estado em Downloads. O arquivo .p2s fica em Downloads/NarutoNetplay.'),
-            ('UN6: Original en el slot 1, Personajes transformados en el slot 2 y Volumen al 20 % en el slot 3. UN5 usa el slot 1.',
-             'UN6: Original in slot 1, Transformed characters in slot 2, and Volume at 20% in slot 3. UN5 uses slot 1.',
-             'UN6: Original no slot 1, Personagens transformados no slot 2 e Volume a 20% no slot 3. UN5 usa o slot 1.'),
+            ('Para ZeroTier, instala el estado original de UN6 en el slot 1 de ARMSX2.',
+             'For ZeroTier, install the original UN6 save state in ARMSX2 slot 1.',
+             'Para o ZeroTier, instale o estado original de UN6 no slot 1 do ARMSX2.'),
             ('Abre el mismo juego en ARMSX2. Si el menú de estados ofrece Importar, respalda cualquier estado que ya tengas en el slot correspondiente, déjalo libre, selecciona el .p2s descargado y confirma que quedó en el slot correcto.',
              'Open the same game in ARMSX2. If the save state menu offers Import, back up any save already in the corresponding slot, free that slot, select the downloaded .p2s, and confirm it was imported into the correct visible slot.',
              'Abra o mesmo jogo no ARMSX2. Se o menu de estados oferecer Importar, faça uma cópia do estado que já estiver no slot correto, deixe-o livre, selecione o .p2s baixado e confirme que foi importado no slot correto.'),

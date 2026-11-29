@@ -217,9 +217,9 @@ class TournamentPanel(RoundFrame):
 
         def update_states(_event=None):
             labels.clear()
-            for key, (supported_game, variant) in KOTH_STATES.items():
+            for key, (supported_game, _) in KOTH_STATES.items():
                 if supported_game == game.get().lower():
-                    labels[tr('zt.state_' + ('standard' if variant == 'original' else variant))] = key
+                    labels[tr('zt.state_standard')] = key
             state.configure(values=tuple(labels))
             state.current(0)
 

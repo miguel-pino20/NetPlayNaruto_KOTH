@@ -1080,21 +1080,7 @@ class Launcher(tk.Tk):
         self.pvp_game_picker.pack(side="right")
         if pvp_game.get() not in ("UN5", "UN6"):
             pvp_game.set(core.DEFAULTS["pvp_game"])
-        self.pvp_game_picker.bind("<<ComboboxSelected>>", self._sync_pvp_state_picker)
         self._note(self.casual_box, tr("note.delay"))
-        self.zt_states = tk.Frame(self.casual_box, bg=PANEL)
-        tk.Label(self.zt_states, text=tr("zt.state_title"), bg=PANEL, fg=TEXT).pack(side="left")
-        self.zt_state_picker = ttk.Menubutton(self.zt_states)
-        self.zt_state_picker.pack(side="right")
-        state_menu = tk.Menu(self.zt_state_picker, tearoff=False)
-        self.zt_state_picker.configure(menu=state_menu)
-        selection = self.v["zerotier_state"]
-        self.zt_state_picker.configure(text=tr("zt.state_" + selection.get()) if selection.get() in
-                                       ("standard", "transformed", "audio20") else tr("zt.state_standard"))
-        for key in ("standard", "transformed", "audio20"):
-            label = tr("zt.state_" + key)
-            state_menu.add_radiobutton(label=label, value=key, variable=selection,
-                                       command=lambda label=label: self.zt_state_picker.configure(text=label))
 
         self.mode_box = tk.Frame(inner, bg=PANEL)
         self.mode_box.pack(fill="x")
@@ -1350,14 +1336,6 @@ class Launcher(tk.Tk):
         else:
             self.zt_room_actions.pack_forget()
             self._close_zerotier_rooms()
-        self._sync_pvp_state_picker()
-
-    def _sync_pvp_state_picker(self, _event=None):
-        if (self.section.get() == "casual" and self.casual_transport.get() == "zerotier"
-                and self.v["pvp_game"].get() == "UN6"):
-            self.zt_states.pack(fill="x", pady=(8, 0))
-        else:
-            self.zt_states.pack_forget()
 
     def _show_stop(self):
         if self.section.get() == 'tournaments' and not self.backend.running:
@@ -1791,7 +1769,6 @@ class Launcher(tk.Tk):
         self.join_btn.configure(state="normal" if not running and self._picked_room() else "disabled")
         self.zt_ip_button.configure(state=state)
         self.pvp_game_picker.configure(state="disabled" if running else "readonly")
-        self.zt_state_picker.configure(state=state)
         # PREPARE: so o dono (o servidor decide quem e o dono; o launcher so esconde o botao)
         self.prepare_btn.configure(state="normal" if (not running and self.backend.is_admin()) else "disabled")
         self.stop_btn.configure(state="normal" if running and not self._koth_pending else "disabled")
@@ -1991,8 +1968,6 @@ class Launcher(tk.Tk):
         cfg = {**self.cfg(), 'transport': 'zerotier', 'zerotier_address': address,
                'fixture': fixture, 'game': self.game, 'hill_url': self.tournaments.url,
                'round_robin': round_robin, 'fixture_transport': preference or 'direct-only'}
-        if match:
-            cfg['zerotier_state'] = match[1]
         self._start_direct(cfg, role, title, fixture_login=self.backend.session)
 
     def _start_direct(self, cfg, role, title, *, fixture_login=None, announced_tag=None):
@@ -2014,7 +1989,8 @@ class Launcher(tk.Tk):
             self._spawn(args, title, session_env={env_key: session} if session else None, cfg=spawn_cfg)
 
         if cfg.get('fixture'):
-            sync = (lambda: self.backend.sync_zerotier_state(cfg, 'host')) if cfg['fixture'].get('match_state') else None
+            match = KOTH_STATES.get(cfg['fixture'].get('match_state'))
+            sync = (lambda: self.backend.sync_zerotier_state(cfg, 'host')) if match else None
             self._sync_for_match(launch, sync=sync)
         else:
             self._sync_for_match(launch, sync=lambda: self.backend.sync_zerotier_state(cfg, role, announced_tag))
@@ -2158,8 +2134,6 @@ class Launcher(tk.Tk):
         self.koth_panel.display(event, reason=tr('koth.loading'))
 
         cfg = self.cfg()
-        if match:
-            cfg['zerotier_state'] = match[1]
 
         def launch():
             match_cfg = cfg if match else self.cfg()
@@ -2253,7 +2227,7 @@ class Launcher(tk.Tk):
             return self._start_direct(cfg, role, tr('zt.title'), announced_tag=room.get('tag') if room else None)
 
         self.v["room_id"].set(room["id"] if room else "")
-        self._sync_for_match(lambda: self._launch(role), sync=lambda: self.backend.sync_default(self.game, relay=True))
+        self._sync_for_match(lambda: self._launch(role), sync=lambda: self.backend.sync_default(self.game))
 
     def _sync_for_match(self, launch, *, sync=None):
         self._after_sync = launch

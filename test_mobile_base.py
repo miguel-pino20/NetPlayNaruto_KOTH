@@ -109,9 +109,10 @@ class MobileBaseTests(unittest.TestCase):
     def test_event_match_prefers_configured_game_and_variant(self):
         from mobile.backend import event_match
 
-        event = {'match_state': 'un6-transformed'}
-        self.assertEqual(event_match({}, 'un5', event=event), ('un6', 'transformed'))
-        self.assertEqual(event_match({'match_state': 'un6-audio20'}, 'un5', event=event), ('un6', 'audio20'))
+        event = {'match_state': 'un6'}
+        self.assertEqual(event_match({}, 'un5', event=event), ('un6', 'original'))
+        with self.assertRaises(ValueError):
+            event_match({'match_state': 'un6-audio20'}, 'un5', event=event)
         self.assertEqual(event_match({}, 'un5'), ('un5', None))
         with self.assertRaises(ValueError):
             event_match({'match_state': 'unsupported'}, 'un5')
@@ -148,27 +149,40 @@ class MobileBaseTests(unittest.TestCase):
         fetch.assert_called_once_with('/cache', path)
 
 class MobileHostTests(unittest.TestCase):
-    def test_armsx2_slots_follow_un6_variants(self):
-        from mobile.host import emulator_slot
-        from netlink import UN6_AUDIO20_STATE_TAG, UN6_ORIGINAL_STATE_TAG, UN6_PORTAL_STATE_TAG
+    def test_un6_wait_loads_original_from_armsx2_slot_one(self):
+        from mobile.host import wait_for_match
+        from netlink import UN6_ORIGINAL_STATE_TAG
 
-        self.assertEqual(emulator_slot('un5', None), 1)
-        self.assertEqual(emulator_slot('un6', UN6_ORIGINAL_STATE_TAG), 1)
-        self.assertEqual(emulator_slot('un6', UN6_PORTAL_STATE_TAG), 2)
-        self.assertEqual(emulator_slot('un6', UN6_AUDIO20_STATE_TAG), 3)
+        config = {'directory': '/private/mobile', 'game': 'un6', 'pine_slot': 28011,
+                  'stop_file': '/private/mobile/host.stop'}
+        with patch('mobile.host.file_tag', return_value=UN6_ORIGINAL_STATE_TAG) as tag, \
+                patch('mobile.host.ensure_controllers'), patch('mobile.host.time.sleep'), \
+                patch('pine.Pine') as pine, patch('core_link.resolve_base', return_value=(0, 0, {})), \
+                patch('core_link.PineCore') as core:
+            emulator = pine.return_value
+            emulator.status.return_value = 0
+            emulator.game_crc.return_value = '688C83D6'
+            emulator.read.return_value = 0x0C07FA84
+            core.return_value.frozen.return_value = True
+            wait_for_match(config, lambda *_: None)
+            emulator.load_state.assert_called_once_with(0)
+            tag.return_value = 'd554ec9e312b8686'
+            with self.assertRaises(ValueError):
+                wait_for_match(config, lambda *_: None)
+            emulator.load_state.assert_called_once_with(0)
 
     def test_zerotier_guest_matches_the_host_state(self):
         from mobile.host import zerotier_guest_state
-        from netlink import UN6_AUDIO20_STATE_TAG, UN6_ORIGINAL_STATE_TAG
+        from netlink import UN6_ORIGINAL_STATE_TAG
         from statesync import StateError
 
         with patch('statesync.advertised_tag', return_value=UN6_ORIGINAL_STATE_TAG) as query:
-            self.assertEqual(zerotier_guest_state('un6', '192.168.195.14'), ('original', UN6_ORIGINAL_STATE_TAG))
-            self.assertEqual(zerotier_guest_state('un6', '192.168.195.14', UN6_AUDIO20_STATE_TAG),
-                             ('audio20', UN6_AUDIO20_STATE_TAG))
+            self.assertEqual(zerotier_guest_state('un6', '192.168.195.14'), UN6_ORIGINAL_STATE_TAG)
+            with self.assertRaises(ValueError):
+                zerotier_guest_state('un6', '192.168.195.14', 'd554ec9e312b8686')
             query.assert_called_once_with('192.168.195.14', 47400)
         with patch('statesync.advertised_tag', side_effect=StateError('no announcement')):
-            self.assertEqual(zerotier_guest_state('un6', '192.168.195.14'), (None, None))
+            self.assertEqual(zerotier_guest_state('un6', '192.168.195.14'), UN6_ORIGINAL_STATE_TAG)
 
     def test_mobile_zerotier_room_is_announced_without_disabling_state_sharing(self):
         from mobile.host import host_arguments

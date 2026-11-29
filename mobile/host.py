@@ -35,19 +35,13 @@ def paths(directory, game):
     return root / 'match.p2s', root / 'symbols.json'
 
 
-def prepare_files(directory, game, *, relay=False, variant=None, expected_state_tag=None):
+def prepare_files(directory, game, *, expected_state_tag=None):
     from discord_auth import api_call, ssl_context
-    from netlink import UN6_PORTAL_SYMBOLS_TAG, default_file, un6_state_catalog
+    from netlink import default_file
     state, symbols = paths(directory, game)
-    query = '?game=un6' if game == 'un6' else ''
-    selected = un6_state_catalog(SERVER).get(variant) if game == 'un6' else None
-    info = None if selected else api_call(SERVER, 'GET', '/default' + query)
+    info = {} if game == 'un6' else api_call(SERVER, 'GET', '/default')
     for kind, destination in (('state', state), ('symbols', symbols)):
-        if selected:
-            url, expected = selected if kind == 'state' else (
-                f'{SERVER}/blob/{UN6_PORTAL_SYMBOLS_TAG}', UN6_PORTAL_SYMBOLS_TAG)
-        else:
-            url, expected = default_file(SERVER, game, kind, info, relay=relay)
+        url, expected = default_file(SERVER, game, kind, info)
         if kind == 'state' and expected_state_tag is not None and expected != expected_state_tag:
             raise ValueError(tr('El estado anunciado por el anfitrión no está disponible para este juego.'))
         if not isinstance(expected, str) or len(expected) != 16 or any(c not in '0123456789abcdef' for c in expected):
@@ -79,7 +73,7 @@ def prepare_files(directory, game, *, relay=False, variant=None, expected_state_
 
 
 def zerotier_guest_state(game, host, announced_tag=None):
-    from netlink import un6_state_catalog
+    from netlink import UN6_ORIGINAL_STATE_TAG
     from rooms import ZEROTIER_GAME_PORT
     from statesync import StateError, advertised_tag
 
@@ -88,25 +82,12 @@ def zerotier_guest_state(game, host, announced_tag=None):
         try:
             tag = advertised_tag(host, ZEROTIER_GAME_PORT)
         except StateError:
-            return None, None  # Hosts without the state query use the existing default.
+            pass
     if game == 'un6':
-        for variant, (_, state_tag) in un6_state_catalog(SERVER).items():
-            if state_tag == tag:
-                return variant, tag
-    return None, tag
-
-
-UN6_STATE_SLOTS = {'original': 1, 'transformed': 2, 'audio20': 3}
-
-
-def emulator_slot(game, state_tag):
-    from netlink import un6_state_catalog
-
-    if game == 'un6':
-        for variant, (_, tag) in un6_state_catalog(SERVER).items():
-            if tag == state_tag:
-                return UN6_STATE_SLOTS[variant]
-    return 1
+        if tag not in (None, UN6_ORIGINAL_STATE_TAG):
+            raise ValueError(tr('UN6 requiere el estado original.'))
+        return UN6_ORIGINAL_STATE_TAG
+    return tag
 
 
 def session_arguments(config):
@@ -185,16 +166,12 @@ def ensure_controllers(client):
 def wait_for_match(config, report):
     from core_link import PineCore, resolve_base
     from pine import Pine, PineError
-    from netlink import UN6_AUDIO20_STATE_TAG, UN6_ORIGINAL_STATE_TAG, UN6_PORTAL_STATE_TAG
+    from netlink import UN6_ORIGINAL_STATE_TAG
     state, symbols = paths(config['directory'], config['game'])
-    expected_un6 = file_tag(state) if config['game'] == 'un6' else None
-    slot = emulator_slot(config['game'], expected_un6)
-    # ARMSX2 loads the file installed by the player, which can differ from the download.
-    awakening_instruction = {
-        UN6_ORIGINAL_STATE_TAG: 0x0C07FA84,
-        UN6_PORTAL_STATE_TAG: 0x24020001,
-        UN6_AUDIO20_STATE_TAG: 0x24020001,
-    }.get(expected_un6)
+    un6 = config['game'] == 'un6'
+    if un6 and file_tag(state) != UN6_ORIGINAL_STATE_TAG:
+        raise ValueError(tr('UN6 requiere el estado original.'))
+    slot = 1
     deadline = time.monotonic() + 90
     loaded, configured, last, last_report = False, False, '', 0.0
     while time.monotonic() < deadline and not Path(config['stop_file']).exists():
@@ -217,7 +194,7 @@ def wait_for_match(config, report):
             base, _, _ = resolve_base(client, symbols)
             if not PineCore(base, pine=client, serial=None).frozen():
                 raise ValueError(tr('Falta el estado compartido preparado en el slot {slot} de ARMSX2.', slot=slot))
-            if awakening_instruction is not None and client.read(0xA19A34, 4) != awakening_instruction:
+            if un6 and client.read(0xA19A34, 4) != 0x0C07FA84:
                 raise ValueError(tr('El estado de UN6 en el slot {slot} de ARMSX2 no coincide con el de esta partida.', slot=slot))
             return
         except (PineError, OSError, RuntimeError, ValueError, KeyError) as error:

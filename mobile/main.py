@@ -155,18 +155,10 @@ class MobileApp(App):
         self.export_game = Spinner(text=self.prefs.get('game', 'un6'), values=('un5', 'un6'),
                                    size_hint_y=None, height=dp(48))
         self.connection.add_widget(self.export_game)
-        self.export_variants = {
-            'Original · Slot 1': 'original', 'Personajes transformados · Slot 2': 'transformed',
-            'Volumen al 20 % · Slot 3': 'audio20',
-        }
-        self.export_variant = Spinner(size_hint_y=None, height=dp(48))
-        self.connection.add_widget(self.export_variant)
-        self.export_game.bind(text=self.update_export_options)
-        self.update_export_options()
         self.button(self.connection, 'Descargar estado en Descargas', self.export_state)
         self.label_in(self.connection, 'Se guarda en Descargas/NarutoNetplay. '
                       'Debes pasarlo a ARMSX2 por tu cuenta.', 14, 80)
-        self.label_in(self.connection, 'UN6: Original en el slot 1, Personajes transformados en el slot 2 y Volumen al 20 % en el slot 3. UN5 usa el slot 1.', 14, 78)
+        self.label_in(self.connection, 'Para ZeroTier, instala el estado original de UN6 en el slot 1 de ARMSX2.', 14, 78)
         self.label_in(self.connection, 'ZeroTier')
         self.field(self.connection, 'zt_address', 'Tu IPv4 de ZeroTier', '')
         self.button(self.connection, 'Guardar configuración', self.save_connection)
@@ -1118,30 +1110,23 @@ class MobileApp(App):
         except Exception as error:
             self.say(str(error))
 
-    def update_export_options(self, *_):
-        un6 = self.export_game.text == 'un6'
-        self.export_variant.disabled = not un6
-        self.export_variant.values = tuple(tr(label) for label in self.export_variants)
-        self.export_variant.text = self.export_variant.values[0] if un6 else tr('UN5 · Slot 1')
-
     def export_state(self):
-        variant = next((key for label, key in self.export_variants.items() if tr(label) == self.export_variant.text), None)
-        self.export_match_state(self.export_game.text, variant)
+        self.export_match_state(self.export_game.text)
 
-    def export_match_state(self, game, variant=None):
+    def export_match_state(self, game):
         if platform != 'android':
             self.say('Guardar en Descargas está disponible en Android 10 o posterior.')
             return
         from downloads import download_state
         self.say('Descargando y verificando estado {game}…', game=game.upper())
-        self.run_job(lambda: download_state(self.user_data_dir, game, variant=variant), self.say)
+        self.run_job(lambda: download_state(self.user_data_dir, game), self.say)
 
     def export_koth_state(self):
         event = self.koth_choices.get(self.koth_selected_id)
         if not event or self.koth_events_url != self.koth_url:
             return
-        game, variant = event_match(event, self.koth_default_game)
-        self.export_match_state(game, variant)
+        game, _ = event_match(event, self.koth_default_game)
+        self.export_match_state(game)
 
     def test_pine(self):
         slot = self.inputs['pine_slot'].text
@@ -1370,7 +1355,7 @@ class MobileApp(App):
             event_settings = {**event, **{key: bracket[key] for key in ('match_state', 'match_game', 'game')
                                           if bracket.get(key)}}
             match = event_match(fixture, fallback_game, event=event_settings)
-            prepare_files(self.user_data_dir, match[0], variant=match[1])
+            prepare_files(self.user_data_dir, match[0])
             return fixture, match
 
         def show(result):
@@ -1485,13 +1470,11 @@ class MobileApp(App):
         self.label_in(content, 'Estado de partida', 14, 26)
         state = Spinner(size_hint_y=None, height=dp(44))
         content.add_widget(state)
-        variants = {'standard': 'Netplay', 'original': 'Netplay',
-                    'transformed': 'Personajes transformados', 'audio20': 'Volumen al 20 %'}
         labels = {}
 
         def update_states(*_):
             labels.clear()
-            labels.update((tr(variants[variant]), key) for key, (supported_game, variant) in KOTH_STATES.items()
+            labels.update((tr('Netplay'), key) for key, (supported_game, _) in KOTH_STATES.items()
                           if supported_game == game.text.lower())
             state.values = tuple(labels)
             state.text = state.values[0]
@@ -1621,8 +1604,8 @@ class MobileApp(App):
                 values['deducted'] = result['points_deducted']
             self.say(message, **values)
             if platform == 'android':
-                game, variant = event_match(result['event'], self.koth_default_game, event=event)
-                config.update(game=game, variant=variant)
+                game, _ = event_match(result['event'], self.koth_default_game, event=event)
+                config.update(game=game)
                 self.launch_mobile_service(dict(config, koth_ticket=result['ticket']), return_to_game=False)
 
         self.run_job(lambda: enroll(url, event, name, store, netplay_session=session,
@@ -1795,8 +1778,8 @@ class MobileApp(App):
                   'endpoint': endpoint, 'spectator_key': key, 'stop_file': str(Path(self.user_data_dir) / 'host.stop')}
 
         def prepare():
-            variant, _ = zerotier_guest_state(game, endpoint.rpartition(':')[0], tag)
-            return prepare_files(self.user_data_dir, game, variant=variant, expected_state_tag=tag)
+            expected_tag = zerotier_guest_state(game, endpoint.rpartition(':')[0], tag)
+            return prepare_files(self.user_data_dir, game, expected_state_tag=expected_tag)
 
         def launch(_):
             if not self.active_mobile_session():
@@ -1874,9 +1857,9 @@ class MobileApp(App):
                   'stop_file': str(Path(self.user_data_dir) / 'host.stop')}
         def prepare():
             if role == 'guest' and transport == 'direct':
-                variant, tag = zerotier_guest_state(game, host_ip, room_tag)
-                return prepare_files(self.user_data_dir, game, variant=variant, expected_state_tag=tag)
-            return prepare_files(self.user_data_dir, game, relay=transport == 'server')
+                tag = zerotier_guest_state(game, host_ip, room_tag)
+                return prepare_files(self.user_data_dir, game, expected_state_tag=tag)
+            return prepare_files(self.user_data_dir, game)
 
         self.run_job(prepare, lambda _: self.launch_mobile_service(config))
 
@@ -2058,10 +2041,10 @@ class MobileApp(App):
             return
 
         def export():
-            variant, tag = zerotier_guest_state(game, host, room.get('tag') if room else None)
+            tag = zerotier_guest_state(game, host, room.get('tag') if room else None)
             if not tag:
                 raise ValueError(tr('El anfitrión todavía no anuncia el estado de la partida.'))
-            return download_state(self.user_data_dir, game, variant=variant, expected_state_tag=tag)
+            return download_state(self.user_data_dir, game, expected_state_tag=tag)
 
         self.run_job(export, self.say)
 
