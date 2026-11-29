@@ -26,6 +26,8 @@ from kivy.uix.button import Button
 from kivy.uix.label import Label
 from kivy.uix.image import Image
 from kivy.uix.popup import Popup
+import pvp_restart
+import spectator
 from release_info import VERSION
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
@@ -82,10 +84,13 @@ class MobileApp(App):
         self.pending_casual_source = None
         self.discord_verified = False
         self.host_timer = None
+        self.update_wait = None
         self.account = make_account('https://un5netplay.duckdns.org')
         self.inputs = {}
         self.host_ip = None
         root = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
+        if platform == 'android':
+            self.watch_android_safe_area(root)
         shell = FloatLayout()
         self.backdrop = Image(fit_mode='cover')
         shell.add_widget(self.backdrop)
@@ -173,7 +178,7 @@ class MobileApp(App):
         play_layout.add_widget(self.label('Partida en línea', 40, 24))
         roles = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(6))
         self.match_roles = ScreenManager(transition=NoTransition())
-        for key, label in (('host', 'Host P1'), ('guest', 'Cliente P2')):
+        for key, label in (('host', 'Host P1'), ('guest', 'Cliente P2'), ('watch', 'Espectador')):
             self.nav_button(roles, self.match_roles, key, label)
         play_layout.add_widget(roles)
         play_layout.add_widget(self.match_roles)
@@ -189,6 +194,18 @@ class MobileApp(App):
         row.add_widget(self.overlay)
         host.add_widget(row)
         self.button(host, 'Crear partida como jugador 1', self.start_host).background_color = (.22, .39, .78, 1)
+        spectator_row = BoxLayout(size_hint_y=None, height=dp(42))
+        spectator_row.add_widget(self.label('Permitir espectadores', 42, 14))
+        self.pvp_spectator_switch = Switch(active=True, size_hint_x=.3)
+        spectator_row.add_widget(self.pvp_spectator_switch)
+        host.add_widget(spectator_row)
+        self.pvp_copy_button = self.button(host, 'Copiar código de espectador', self.copy_pvp_invite)
+        self.pvp_copy_button.disabled = True
+        self.restart_popup = None
+        self.restart_popup_id = None
+        self.restart_status = {}
+        self.restart_buttons = {'host': self.button(host, 'Solicitar reinicio', self.request_pvp_restart)}
+        self.restart_buttons['host'].disabled = True
         self.button(host, 'Detener partida', self.stop_host)
         self.button(host, 'Volver a ARMSX2', self.open_emulator)
         self.host_status = self.label_in(host, 'Host detenido.', 14, 160)
@@ -220,18 +237,36 @@ class MobileApp(App):
         self.server_box.bind(minimum_height=self.server_box.setter('height'))
         self.button(self.server_box, 'Actualizar salas UN5', self.refresh_rooms)
         self.selected_room_id = ''
+        self.selected_pvp_room = None
         self.rooms_box = BoxLayout(orientation='vertical', spacing=dp(6), size_hint_y=None)
         self.rooms_box.bind(minimum_height=self.rooms_box.setter('height'))
         self.label_in(self.rooms_box, 'Pulsa Actualizar salas para buscar jugadores.', 14, 50)
         self.server_box.add_widget(self.rooms_box)
         self.client_transport.bind(text=self.on_transport_change)
         self.on_transport_change(self.client_transport, self.client_transport.text)
-        self.button(self.server_box, 'Conectar como jugador 2', self.start_client)
+        self.relay_join_button = self.button(self.server_box, 'Conectar como jugador 2', self.start_client)
+        self.relay_join_button.disabled = True
+        self.button(self.server_box, 'Observar sala seleccionada', self.watch_selected_relay_room)
+        self.restart_buttons['guest'] = self.button(client, 'Solicitar reinicio', self.request_pvp_restart)
+        self.restart_buttons['guest'].disabled = True
         self.button(client, 'Desconectar', self.stop_host)
         self.button(client, 'Volver a ARMSX2', self.open_emulator)
         self.client_status = self.label_in(client, 'Sin conexión.', 14, 150)
         self.label_in(client, 'Usa tus controles locales del mando 1: netplay los asigna al jugador 2. '
                       'Ambos puertos virtuales se preparan como DualShock 2.', 14, 100)
+        watch = self.page(self.match_roles, 'watch')
+        self.pvp_watch_address = TextInput(hint_text=tr('IPv4 del anfitrión'), multiline=False,
+                                           size_hint_y=None, height=dp(48))
+        self.pvp_watch_code = TextInput(hint_text=tr('Código de espectador'), multiline=False,
+                                        size_hint_y=None, height=dp(48))
+        self.set_text(self.pvp_watch_address, 'IPv4 del anfitrión', property_name='hint_text')
+        self.set_text(self.pvp_watch_code, 'Código de espectador', property_name='hint_text')
+        watch.add_widget(self.pvp_watch_address)
+        watch.add_widget(self.pvp_watch_code)
+        self.button(watch, 'Observar partida', self.watch_pvp)
+        self.button(watch, 'Desconectar', self.stop_host)
+        self.button(watch, 'Volver a ARMSX2', self.open_emulator)
+        self.pvp_watch_status = self.label_in(watch, 'Sin conexión.', 14, 150)
         self.match_roles.get_screen('guest').bind(on_enter=lambda *_: self.open_client_role())
 
         koth = self.page(tabs, 'koth')
@@ -339,6 +374,45 @@ class MobileApp(App):
         if platform == 'android':
             Clock.schedule_once(lambda _: self.check_updates(automatic=True), 2)
         return shell
+
+    def watch_android_safe_area(self, layout):
+        from android.runnable import run_on_ui_thread
+        from jnius import PythonJavaClass, autoclass, java_method
+
+        latest = None
+
+        def apply(_):
+            if latest is None:
+                return
+            left, top, right, bottom, width, height = latest
+            scale_x, scale_y = layout.width / width, layout.height / height
+            layout.padding = (
+                dp(12) + left * scale_x, dp(12) + top * scale_y,
+                dp(12) + right * scale_x, dp(12) + bottom * scale_y,
+            )
+
+        refresh = Clock.create_trigger(apply)
+        layout.bind(size=refresh)
+
+        class InsetsListener(PythonJavaClass):
+            __javainterfaces__ = ['org/un5/narutonetplay/SafeArea$Listener']
+            __javacontext__ = 'app'
+
+            @java_method('(IIIIII)V')
+            def onInsets(self, left, top, right, bottom, width, height):
+                nonlocal latest
+                latest = left, top, right, bottom, width, height
+                refresh()
+
+        self.safe_area_listener = InsetsListener()
+
+        @run_on_ui_thread
+        def attach():
+            activity = autoclass('org.kivy.android.PythonActivity')
+            autoclass('org.un5.narutonetplay.SafeArea').attach(
+                activity.mActivity, activity.getSurface(), self.safe_area_listener)
+
+        attach()
 
     def label(self, text, height=48, size=14):
         widget = Label(size_hint_y=None, height=dp(height), font_size=dp(size),
@@ -945,16 +1019,76 @@ class MobileApp(App):
                 popup.open()
         self.run_job(check, show)
 
-    def update_allowed(self):
+    def update_allowed(self, retry):
         from host import ACTIVE
-        state = load_preferences(Path(self.user_data_dir) / 'host-status.json')
-        if state.get('phase') in ACTIVE:
+        from updates import emulator_closed_for_update
+
+        if self.update_wait or self.busy:
+            self.say('Espera a que termine la consulta actual.')
+            return False
+        path = Path(self.user_data_dir) / 'host-status.json'
+        state = load_preferences(path)
+        if not self.host_service_running():
+            if state.get('phase') in ACTIVE:
+                if self.host_is_starting(state):
+                    self.say('Netplay todavía está iniciando la partida.')
+                    return False
+                self.clear_stale_host_status(path)
+            return True
+        if not emulator_closed_for_update(state, self.inputs['pine_slot'].text):
             self.say('Detén la partida antes de descargar o instalar una actualización.')
             return False
-        return True
+
+        (Path(self.user_data_dir) / 'host.stop').touch()
+        self.say('Cerrando el servicio de Netplay para actualizar…')
+        started = time.monotonic()
+        pid = state.get('pid')
+        stop_sent = False
+
+        def wait(_):
+            nonlocal stop_sent
+            if not self.host_service_running():
+                self.update_wait = None
+                self.clear_stale_host_status(path)
+                retry()
+                return False
+            age = time.monotonic() - started
+            current = load_preferences(path)
+            if age >= 4:
+                if current.get('pid') != pid or not emulator_closed_for_update(current, self.inputs['pine_slot'].text):
+                    self.update_wait = None
+                    self.say('Detén la partida antes de descargar o instalar una actualización.')
+                    return False
+                if not stop_sent:
+                    from jnius import autoclass
+                    activity = autoclass('org.kivy.android.PythonActivity').mActivity
+                    autoclass('org.un5.narutonetplay.ServiceHost').stop(activity)
+                    stop_sent = True
+            if age >= 12:
+                self.update_wait = None
+                self.say('El servicio de Netplay aún no se cerró. Intenta actualizar de nuevo.')
+                return False
+            return True
+
+        self.update_wait = Clock.schedule_interval(wait, .5)
+        return False
+
+    @staticmethod
+    def host_is_starting(state):
+        updated = state.get('time')
+        return state.get('phase') == 'starting' and isinstance(updated, (int, float)) and time.time() - updated < 4
+
+    def clear_stale_host_status(self, path):
+        from appdata import write_json
+        from host import ACTIVE
+
+        state = load_preferences(path)
+        if state.get('phase') in ACTIVE:
+            write_json(path, dict(state, phase='stopped', message=tr('Sesión finalizada.')), private=True)
+            self.refresh_host()
 
     def download_update(self):
-        if not self.available_release or not self.update_allowed():
+        if not self.available_release or not self.update_allowed(self.download_update):
             return
         from updates import download_update
         release = self.available_release
@@ -976,7 +1110,7 @@ class MobileApp(App):
         self.run_job(fetch, ready)
 
     def install_update(self):
-        if platform != 'android' or not self.update_allowed():
+        if platform != 'android' or not self.update_allowed(self.install_update):
             return
         from updates import install_update
         try:
@@ -1562,11 +1696,130 @@ class MobileApp(App):
         self.client_status.text = message or tr('Sin conexión.')
         self.tournament_status.text = (message if state.get('tournament') else None) or tr('Sin conexión.')
         self.koth_status.text = (message if state.get('role') == 'koth' else None) or tr('KOTH desconectado.')
+        self.refresh_pvp_restart(state)
+        role = state.get('role')
+        self.pvp_watch_status.text = (message if role == 'watch' else None) or tr('Sin conexión.')
+        invite = spectator.invitation_path(Path(self.user_data_dir) / 'host.stop')
+        self.pvp_copy_button.disabled = role != 'host' or not invite.is_file()
         if state.get('phase') in ('starting', 'preparing', 'waiting', 'playing', 'stopping'):
             updated = state.get('time')
             if isinstance(updated, (int, float)) and time.time() - updated > 12:
                 self.host_status.text += '\n' + tr('Sin actualización reciente: revisa batería y bloqueo de pantalla.')
                 self.client_status.text = self.host_status.text
+
+    def refresh_pvp_restart(self, state):
+        stop = Path(self.user_data_dir) / 'host.stop'
+        active = state.get('phase') in ('playing', 'preparing', 'waiting') and not state.get('tournament')
+        role = state.get('role')
+        status = pvp_restart.read(pvp_restart.paths(stop)[0]) if active and role in self.restart_buttons else {}
+        self.restart_status = status
+        phase = status.get('phase')
+        for name, button in self.restart_buttons.items():
+            button.disabled = name != role or phase != 'ready'
+        message = pvp_restart.MESSAGES.get(status.get('detail') or phase)
+        if message:
+            label = self.host_status if role == 'host' else self.client_status
+            label.text += '\n' + tr(message)
+        incoming = status.get('id') if phase == 'incoming' else None
+        if self.restart_popup is not None and incoming != self.restart_popup_id:
+            self.restart_popup.dismiss()
+            self.restart_popup = None
+        if incoming and incoming != self.restart_popup_id:
+            self.restart_popup_id = incoming
+            row = BoxLayout(spacing=dp(8), padding=dp(8))
+            popup = Popup(title=tr(pvp_restart.MESSAGES['incoming']), content=row,
+                          size_hint=(.94, None), height=dp(125), auto_dismiss=False)
+            accept = self.button(row, 'Aceptar reinicio', lambda: self.answer_pvp_restart('accept', status))
+            reject = self.button(row, 'Rechazar reinicio', lambda: self.answer_pvp_restart('reject', status))
+
+            def forget_buttons(*_):
+                self.localized_widgets.pop(accept, None)
+                self.localized_widgets.pop(reject, None)
+
+            popup.bind(on_dismiss=forget_buttons)
+            self.restart_popup = popup
+            popup.open()
+        if incoming is None:
+            self.restart_popup_id = None
+
+    def copy_pvp_invite(self):
+        from kivy.core.clipboard import Clipboard
+        try:
+            invite = spectator.invitation_path(Path(self.user_data_dir) / 'host.stop')
+            Clipboard.copy(spectator.read_pvp_invite(invite))
+        except (OSError, ValueError, KeyError) as error:
+            self.say(str(error))
+            return
+        self.say('Código copiado. Compártelo junto con tu IPv4 de LAN o ZeroTier.')
+
+    def watch_pvp(self):
+        if platform != 'android' or self.active_mobile_session():
+            self.say('Detén la sesión activa antes de observar una partida.')
+            return
+        try:
+            details = spectator.parse_pvp_invitation(self.pvp_watch_address.text, self.pvp_watch_code.text)
+        except ValueError as error:
+            self.say(str(error))
+            return
+        self.begin_pvp_watch(details)
+
+    def watch_selected_relay_room(self):
+        if self.selected_pvp_room is None:
+            self.say('Selecciona una sala de la lista.')
+            return
+        self.watch_pvp_room(self.selected_pvp_room, direct=False)
+
+    def watch_pvp_room(self, room, *, direct):
+        if platform != 'android' or self.active_mobile_session():
+            self.say('Detén la sesión activa antes de observar una partida.')
+            return
+        from netlink import Api, DEFAULT_API_URL
+        zerotier_address = self.inputs['zt_address'].text.strip()
+        self.run_job(lambda: spectator.selected_pvp_room(room, direct=direct, api=Api(DEFAULT_API_URL),
+                                                         zerotier_address=zerotier_address),
+                     self.begin_pvp_watch)
+
+    def begin_pvp_watch(self, details):
+        if self.active_mobile_session():
+            return
+        from host import prepare_files, zerotier_guest_state
+        endpoint, game, tag, key = details
+        try:
+            slot = int(self.inputs['pine_slot'].text)
+            if not 1 <= slot <= 65535:
+                raise ValueError(tr('Puerto PINE inválido.'))
+        except ValueError as error:
+            self.say(str(error))
+            return
+        config = {'directory': self.user_data_dir, 'role': 'watch', 'game': game, 'pine_slot': slot,
+                  'endpoint': endpoint, 'spectator_key': key, 'stop_file': str(Path(self.user_data_dir) / 'host.stop')}
+
+        def prepare():
+            variant, _ = zerotier_guest_state(game, endpoint.rpartition(':')[0], tag)
+            return prepare_files(self.user_data_dir, game, variant=variant, expected_state_tag=tag)
+
+        def launch(_):
+            if not self.active_mobile_session():
+                self.match_roles.current = 'watch'
+                self.launch_mobile_service(config)
+
+        self.run_job(prepare, launch)
+
+    def request_pvp_restart(self):
+        if self.restart_status.get('phase') == 'ready':
+            self.answer_pvp_restart('request', self.restart_status)
+
+    def answer_pvp_restart(self, action, status):
+        try:
+            pvp_restart.command(Path(self.user_data_dir) / 'host.stop', action, status)
+        except OSError as error:
+            self.say(str(error))
+            return
+        if self.restart_popup is not None:
+            self.restart_popup.dismiss()
+            self.restart_popup = None
+        if action in ('request', 'accept'):
+            self.open_emulator()
 
     def start_host(self):
         self.start_session('host')
@@ -1616,6 +1869,7 @@ class MobileApp(App):
         config = {'directory': self.user_data_dir, 'game': game, 'pine_slot': slot,
                   'address': address, 'transport': transport, 'role': role, 'host_ip': host_ip, 'room_id': room_id,
                   'nick': (self.account.account or {}).get('nick') or (('Android P1' if role == 'host' else 'Android P2') if transport == 'server' else ('Player1' if role == 'host' else 'Player2')),
+                  'spectators': self.pvp_spectator_switch.active,
                   'overlay': self.overlay.active, 'announce_zerotier': role == 'host' and transport == 'direct' and bool(address),
                   'stop_file': str(Path(self.user_data_dir) / 'host.stop')}
         def prepare():
@@ -1627,9 +1881,11 @@ class MobileApp(App):
         self.run_job(prepare, lambda _: self.launch_mobile_service(config))
 
     def active_mobile_session(self):
-        from host import ACTIVE
         state = load_preferences(Path(self.user_data_dir) / 'host-status.json')
-        if state.get('phase') not in ACTIVE:
+        return bool(self.update_wait) or self.host_is_starting(state) or self.host_service_running()
+
+    def host_service_running(self):
+        if platform != 'android':
             return False
         from jnius import autoclass
         activity = autoclass('org.kivy.android.PythonActivity').mActivity
@@ -1647,7 +1903,8 @@ class MobileApp(App):
         (Path(self.user_data_dir) / 'host-room.json').unlink(missing_ok=True)
         write_json(Path(self.user_data_dir) / 'host-status.json',
                    {'phase': 'starting', 'role': config['role'], 'tournament': bool(config.get('fixture')),
-                    'message': tr('Servicio iniciando…')}, private=True)
+                    'message': tr('Servicio iniciando…'), 'pine_slot': config['pine_slot'],
+                    'time': time.time()}, private=True)
         config = dict(config, language=self.language)
         service = autoclass('org.un5.narutonetplay.ServiceHost')
         activity = autoclass('org.kivy.android.PythonActivity').mActivity
@@ -1704,6 +1961,8 @@ class MobileApp(App):
             self.auth_timer.cancel()
         if self.host_timer:
             self.host_timer.cancel()
+        if self.update_wait:
+            self.update_wait.cancel()
         self.worker.shutdown(wait=False, cancel_futures=True)
         self.store_preview_worker.shutdown(wait=False, cancel_futures=True)
         self.persist()
@@ -1711,10 +1970,11 @@ class MobileApp(App):
     def refresh_rooms(self):
         from netlink import Api, DEFAULT_API_URL
         def show(rooms):
-            waiting = [room for room in rooms if room.get('status') == 'waiting']
-            visible_rooms = waiting[:30]
+            visible_rooms = [room for room in rooms if room.get('status') in ('waiting', 'playing')][:30]
             if not any(room['id'] == self.selected_room_id for room in visible_rooms):
                 self.selected_room_id = ''
+                self.selected_pvp_room = None
+                self.relay_join_button.disabled = True
             self.rooms_box.clear_widgets()
             if not visible_rooms:
                 self.label_in(self.rooms_box, 'No hay jugadores esperando en este momento.', 14, 55)
@@ -1723,16 +1983,20 @@ class MobileApp(App):
                 if selected:
                     self.select_client_room(room)
                 label = f"{room['id']} · {room.get('nick', 'P1')} · {room.get('game', '').upper()}"
+                if room.get('status') == 'playing':
+                    label += ' · ' + tr('Partida activa.')
                 button = ToggleButton(text=label, group=self.rooms_box, allow_no_selection=False,
                                       state='down' if selected else 'normal',
                                       size_hint_y=None, height=dp(48), font_size=dp(15))
                 button.bind(on_release=lambda _, choice=room: self.select_client_room(choice))
                 self.rooms_box.add_widget(button)
-            self.say('Salas disponibles: {count}', count=len(waiting))
+            self.say('Salas disponibles: {count}', count=len(visible_rooms))
         self.run_job(lambda: Api(DEFAULT_API_URL).list_rooms(), show)
 
     def select_client_room(self, room):
         self.selected_room_id = room['id']
+        self.selected_pvp_room = room
+        self.relay_join_button.disabled = room.get('status') != 'waiting'
         if room.get('game') in ('un5', 'un6'):
             self.client_game.text = room['game']
 
@@ -1763,14 +2027,18 @@ class MobileApp(App):
             if not rooms:
                 self.label_in(self.zerotier_rooms_box, 'No se encontraron salas en tu red ZeroTier.', 14, 54)
             for room in rooms:
-                self.button(self.zerotier_rooms_box, f"{room['nick']} · {room['game'].upper()} · {room['ip']}",
-                            lambda room=room: self.join_zerotier_room(room))
+                label = f"{room['nick']} · {room['game'].upper()} · {room['ip']}"
+                if room.get('status') == 'playing':
+                    self.button(self.zerotier_rooms_box, tr('Observar partida') + ' · ' + label,
+                                lambda room=room: self.watch_pvp_room(room, direct=True))
+                else:
+                    self.button(self.zerotier_rooms_box, label, lambda room=room: self.join_zerotier_room(room))
                 self.button(self.zerotier_rooms_box, 'Descargar estado de esta sala',
                             lambda room=room: self.export_zerotier_guest_state(room))
             self.say('Salas disponibles: {count}', count=len(rooms))
 
         session = self.account.session if self.discord_verified else None
-        self.run_job(lambda: discover_zerotier_rooms(address, session), show)
+        self.run_job(lambda: discover_zerotier_rooms(address, session, include_playing=True), show)
 
     def join_zerotier_room(self, room):
         self.client_game.text = room['game']

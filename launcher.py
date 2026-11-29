@@ -39,6 +39,8 @@ except ImportError:                                       # sem Pillow: a lista 
 
 import i18n
 import launcher_core as core
+import pvp_restart
+import spectator
 from rooms import RoomListener, django_rooms, uses_interface
 from discord_auth import UA, NoRedirect, api_call, ssl_context
 from i18n import has, tr
@@ -1117,6 +1119,26 @@ class Launcher(tk.Tk):
         self.stop_btn = PillButton(self.play_actions, text=tr("btn.stop"), style="Danger.TButton", command=self.stop,
                                    state="disabled")
         self.stop_btn.pack(fill="x")
+        self.restart_panel = tk.Frame(self.play_actions, bg=PANEL)
+        self.restart_message = tk.Label(self.restart_panel, bg=PANEL, fg=TEXT)
+        self.restart_message.pack(fill="x")
+        self.restart_buttons = {}
+        for action in ('request', 'accept', 'reject'):
+            self.restart_buttons[action] = PillButton(
+                self.restart_panel, text=tr('restart.' + action), command=lambda action=action: self._restart_action(action))
+        self.restart_status = {}
+        self.pvp_watch_pending = False
+        if not hasattr(self, 'pvp_allow_spectators'):
+            self.pvp_allow_spectators = tk.BooleanVar(self, value=True)
+        self.pvp_spectator_panel = tk.Frame(self.play_actions, bg=PANEL)
+        self.pvp_spectator_panel.pack(fill='x', pady=(6, 0))
+        self.pvp_allow_button = ttk.Checkbutton(self.pvp_spectator_panel, text=tr('pvp_watch.allow'),
+                                               variable=self.pvp_allow_spectators)
+        self.pvp_allow_button.pack(anchor='w')
+        self.pvp_watch_button = PillButton(self.pvp_spectator_panel, text=tr('pvp_watch.watch'), command=self.watch_pvp)
+        self.pvp_watch_button.pack(side='left', fill='x', expand=True)
+        self.pvp_copy_button = PillButton(self.pvp_spectator_panel, text=tr('pvp_watch.copy'), command=self.copy_pvp_invite)
+        self.pvp_copy_button.pack(side='left', fill='x', expand=True)
         self.hill_btn = PillButton(self.play_actions, text=tr("koth.manual"), command=self.hill)
         self.hill_btn.pack(fill="x", pady=(6, 0))
 
@@ -1342,6 +1364,109 @@ class Launcher(tk.Tk):
             self.stop_btn.pack_forget()
         elif not self.stop_btn.winfo_manager():
             self.stop_btn.pack(fill='x')
+
+    def _refresh_restart(self):
+        if self.section.get() == 'casual':
+            if not self.pvp_spectator_panel.winfo_manager():
+                self.pvp_spectator_panel.pack(fill='x', pady=(6, 0))
+            running = self.backend.running
+            self.pvp_watch_button.configure(state='disabled' if running or self._after_sync or self.pvp_watch_pending else 'normal')
+            self.pvp_allow_button.configure(state='disabled' if running else 'normal')
+            invite = running and spectator.invitation_path(self.backend.stop_file).is_file()
+            self.pvp_copy_button.configure(state='normal' if invite else 'disabled')
+        else:
+            self.pvp_spectator_panel.pack_forget()
+        status = (pvp_restart.read(pvp_restart.paths(self.backend.stop_file)[0])
+                  if self.backend.running and self.backend.session_role in ('host', 'guest') else {})
+        if status == self.restart_status:
+            return
+        self.restart_status = status
+        phase = status.get('phase')
+        if not phase or phase == 'unavailable':
+            self.restart_panel.pack_forget()
+            return
+        self.restart_panel.pack(fill='x', pady=(6, 0))
+        message = status.get('detail') or phase
+        self.restart_message.configure(text=tr('restart.' + message) if message in pvp_restart.MESSAGES else '')
+        for action, button in self.restart_buttons.items():
+            button.pack_forget()
+            if (phase == 'ready' and action == 'request') or (phase == 'incoming' and action != 'request'):
+                button.pack(side='left', fill='x', expand=True)
+
+    def copy_pvp_invite(self):
+        try:
+            invitation = spectator.read_pvp_invite(spectator.invitation_path(self.backend.stop_file))
+        except (OSError, ValueError, KeyError) as error:
+            return messagebox.showerror(tr('pvp_watch.watch'), str(error), parent=self)
+        self.clipboard_clear()
+        self.clipboard_append(invitation)
+        messagebox.showinfo(tr('pvp_watch.copy'), tr('pvp_watch.copied'), parent=self)
+
+    def watch_pvp(self):
+        title = tr('pvp_watch.watch')
+        if self.backend.running or self._after_sync or self.pvp_watch_pending:
+            return
+        selection = self.rooms_tree.selection()
+        room = self.rooms_data.get(selection[0]) if selection else None
+        if room and not room.get('is_local'):
+            from netlink import Api, ServerError
+            direct = self.casual_transport.get() == 'zerotier'
+            self.pvp_watch_pending = True
+            zerotier_address = self.v['zerotier_address'].get().strip()
+
+            def resolve():
+                try:
+                    result = spectator.selected_pvp_room(room, direct=direct, api=Api(core.SERVER_URL),
+                                                         zerotier_address=zerotier_address)
+                    self.backend.q.put(('pvp_watch_room', result, None))
+                except (ServerError, OSError, ValueError, KeyError, TypeError) as error:
+                    self.backend.q.put(('pvp_watch_room', None, str(error)))
+
+            threading.Thread(target=resolve, daemon=True).start()
+            return
+        self.watch_pvp_invitation()
+
+    def watch_pvp_invitation(self):
+        title = tr('pvp_watch.watch')
+        address = simpledialog.askstring(title, tr('pvp_watch.address'), parent=self)
+        if not address:
+            return
+        invitation = simpledialog.askstring(title, tr('pvp_watch.code'), parent=self)
+        if not invitation:
+            return
+        try:
+            details = spectator.parse_pvp_invitation(address, invitation)
+        except ValueError as error:
+            return messagebox.showerror(title, str(error), parent=self)
+        self._begin_pvp_watch(details)
+
+    def _begin_pvp_watch(self, details):
+        if self.backend.running or self._after_sync:
+            return
+        title = tr('pvp_watch.watch')
+        endpoint, game, tag, key = details
+        if not self._ensure_state_dir() or not self._pick_game():
+            return
+        if game != self.game:
+            return messagebox.showerror(title, tr('dlg.game_mismatch', room=game.upper(), mine=self.game.upper()))
+
+        cfg = self.cfg()
+
+        def launch():
+            args = ['watch', '--connect', endpoint, '--follow-pvp', '--state', cfg['state_file'],
+                    '--state-dir', cfg['state_dir'], '--load-slot', cfg['load_slot']]
+            self._spawn(args, title, session_env={'UN5_SPECTATOR_KEY': key}, cfg=cfg)
+
+        self._sync_for_match(launch, sync=lambda: self.backend.sync_zerotier_state(cfg, 'guest', tag))
+
+    def _restart_action(self, action):
+        status = self.restart_status
+        if not status or not self.backend.running:
+            return
+        try:
+            pvp_restart.command(self.backend.stop_file, action, status)
+        except OSError as error:
+            self._log(str(error), 'error')
 
     def _detect_game(self):
         """Le o CRC do jogo aberto no PCSX2 (PINE). Retorna "un5" / "un6", ou None (o aviso ja foi mostrado)."""
@@ -1881,6 +2006,8 @@ class Launcher(tk.Tk):
             except ValueError as error:
                 self._set_status('READY', MUTED)
                 return messagebox.showerror(tr('zt.title'), str(error))
+            if role == 'host' and not cfg.get('fixture') and self.pvp_allow_spectators.get():
+                args += ['--pvp-spectators', self.game]
             session = fixture_login if cfg.get('fixture') else self.backend.session
             env_key = 'UN5_FIXTURE_LOGIN' if cfg.get('fixture') else 'UN5_SCOREBOARD_SESSION'
             spawn_cfg = {**cfg, 'zerotier_host': self.v['zerotier_host'].get()}
@@ -2157,6 +2284,11 @@ class Launcher(tk.Tk):
         except ValueError as error:
             self._set_status("READY", MUTED)
             return messagebox.showerror(tr("dlg.cannot_continue"), str(error))
+        if self.pvp_allow_spectators.get():
+            args += ['--pvp-spectators', self.game]
+            address = self.v['zerotier_address'].get().strip()
+            if address:
+                args += ['--pvp-spectator-address', address]
         label = tr("run.host") if role == "host" else tr("run.guest")
         if role == "host" and self.v["ignore_desync"].get():
             label += tr("run.ignore_on")
@@ -2224,6 +2356,14 @@ class Launcher(tk.Tk):
                 kind = ev[0]
                 if kind == "line":
                     self._on_line(ev[1])
+                elif kind == 'pvp_watch_room':
+                    self.pvp_watch_pending = False
+                    if ev[2]:
+                        if messagebox.askyesno(tr('pvp_watch.watch'),
+                                               ev[2] + '\n\n' + tr('pvp_watch.manual'), parent=self):
+                            self.watch_pvp_invitation()
+                    else:
+                        self._begin_pvp_watch(ev[1])
                 elif kind == 'koth_events':
                     if ev[1] is self.koth_panel:
                         self.koth_panel.update_events(*ev[2:])
@@ -2299,9 +2439,15 @@ class Launcher(tk.Tk):
             pass
         except Exception as exc:                          # noqa: BLE001 - nunca derruba o loop
             self._log(tr("log.ui_err", exc=exc), "error")
+        self._refresh_restart()
         self.after(80, self._drain)
 
     def _on_line(self, line):
+        if line.startswith('PVP_RESTART '):
+            phase = line.split()[-1]
+            if phase == 'incoming':
+                self.bell()
+            return
         tag, status = core.classify(line)
         self._log(line, tag)
         if status:

@@ -757,7 +757,17 @@ def online_open(args, core, is_host, tag, nick):
         server_addr = netlink.resolve(args.server)
         sock = netlink.open_socket(args.port if is_host else args.bind_port)
         pub = netlink.whoami(sock, server_addr)
-        lan = [] if getattr(args, 'relay_only', False) else netlink.lan_candidates(sock.getsockname()[1])
+        local_port = sock.getsockname()[1]
+        lan = [] if getattr(args, 'relay_only', False) else netlink.lan_candidates(local_port)
+        if getattr(args, 'pvp_spectators', None) and getattr(args, 'pvp_spectator_address', ''):
+            from ipaddress import IPv4Address
+            try:
+                address = IPv4Address(args.pvp_spectator_address)
+            except ValueError:
+                address = None
+            if address and not (address.is_unspecified or address.is_loopback or address.is_multicast):
+                candidate = [str(address), local_port]
+                lan = [candidate, *(entry for entry in lan if entry != candidate)][:6]
         print(f'online: the server sees this PC as {pub[0]}:{pub[1]} (UDP)')
         if is_host and args.delay <= 0:
             args.delay = auto_delay(sock, server_addr)
@@ -822,7 +832,7 @@ def online_open(args, core, is_host, tag, nick):
         return None, None
 
 
-def cmd_play(args, is_host):
+def cmd_play(args, is_host, prepare_restart=None):
     server_mode = bool(getattr(args, 'server', ''))
     if getattr(args, 'relay_only', False) and not server_mode:
         print('--relay-only necesita --server: no se iniciará una pelea por conexión directa.')
@@ -854,7 +864,7 @@ def cmd_play(args, is_host):
             return 1
     pine, core = connect(args)
     try:
-        return play_connected(args, is_host, server_mode, pine, core)
+        return play_connected(args, is_host, server_mode, pine, core, prepare_restart=prepare_restart)
     finally:
         # Android runs successive KOTH rounds in one process. ARMSX2 serves
         # one PINE client at a time, including when loading the next state.
@@ -1022,7 +1032,7 @@ def fixture_udp_timeout(node):
     return f'{direction} por UDP. Revisen la red ZeroTier y el puerto UDP de P1.'
 
 
-def play_connected(args, is_host, server_mode, pine, core):
+def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=None):
     if not core.frozen():
         print('the game is not frozen at frame 0 of an armed match. Load the match state (made with "prepare") first.')
         return 1
@@ -1114,18 +1124,57 @@ def play_connected(args, is_host, server_mode, pine, core):
             print('room not announced: no usable network interface')
             announcer = None
     session = NetplaySession(core, node)
-    replay = None
-    if getattr(args, 'spectator_port', 0):
-        from spectator import ReplayServer
+    invite = None
+    pvp_key = None
+    if (is_host or server_mode) and getattr(args, 'pvp_spectators', None) and args.stop_file:
+        from secrets import token_hex
+        from spectator import PVP_PORT, invitation_path
+        invite = invitation_path(args.stop_file)
+        pvp_key = token_hex(16)
+        args.spectator_port = PVP_PORT
+
+    def start_replay(current_node):
+        if not getattr(args, 'spectator_port', 0):
+            return None
+        from spectator import ReplayServer, save_pvp_invite
         from hill import file_tag
-        key = os.environ.get('UN5_SPECTATOR_KEY', '')
-        if key:
+        key = pvp_key or os.environ.get('UN5_SPECTATOR_KEY', '')
+        if not key:
+            return None
+        try:
+            room_id = (poller.room_id if poller else args.room) if server_mode else ''
+            pvp = {'game': args.pvp_spectators, 'room': room_id} if pvp_key else None
+            replay = ReplayServer(args.spectator_port, key, tag, file_tag(args.symbols), args.delay, pvp=pvp)
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f'Espectadores no disponibles ({error}); el combate continúa.', flush=True)
+            return None
+        if invite is not None:
             try:
-                replay = ReplayServer(args.spectator_port, key, tag, file_tag(args.symbols), args.delay)
-                node.replay = replay
-                print(f'Espectadores: transmisión de solo lectura en TCP {replay.port}.', flush=True)
-            except (OSError, ValueError, RuntimeError) as error:
-                print(f'Espectadores no disponibles ({error}); el combate continúa.', flush=True)
+                save_pvp_invite(invite, args.pvp_spectators, tag, pvp_key)
+            except OSError as error:
+                print(f'Espectadores: no se pudo guardar la invitación ({error}).', flush=True)
+                replay.close()
+                return None
+        current_node.replay = replay
+        print(f'Espectadores: transmisión de solo lectura en TCP {replay.port}.', flush=True)
+        return replay
+
+    replay = start_replay(node)
+    watch_announce = None
+    if replay and pvp_key and server_mode and args.pvp_spectator_address and rooms is not None:
+        watch_announce = rooms.RoomAnnouncer(
+            nick, replay.port, args.delay, tag, interval=0.8, bind_ip=args.pvp_spectator_address,
+            spectator_room=poller.room_id if poller else args.room)
+    restart = None
+    if (getattr(args, 'stop_file', None) and args.state and
+            not getattr(args, 'tournament_fixture', None) and str(getattr(args, 'session_epoch', 0)) == '0'):
+        if prepare_restart is None and getattr(args, 'load_slot', None) is not None:
+            prepare_restart = lambda: load_match_state(args)
+        if prepare_restart is not None:
+            from pvp_restart import Restart
+            restart = Restart(args.stop_file, node)
+            initial_frame = core.get('frame')
+    initial_pine = pine
     flow = GameFlow(pine)
     import scoreboard
     board = scoreboard.start_for_session(args, pine, is_host,    # None unless scoreboard.json has enabled: true
@@ -1189,6 +1238,42 @@ def play_connected(args, is_host, server_mode, pine, core):
     try:
         while not stop_requested(args):
             desync, closed = session.step()
+            if restart and not closed:
+                action = restart.step()
+                if action == 'timeout':
+                    print('PvP: el rival no volvió a sincronizar el estado.', flush=True)
+                    return 1
+                if action == 'reload':
+                    if board is not None:
+                        board.close()
+                        board = None
+                    if replay is not None:
+                        replay.close()
+                        replay = node.replay = None
+                    with restart.keep_route() as nonce:
+                        node._release_hold()
+                        core.put('hold', 1)
+                        pine.close()
+                        core = None
+                        if state_tag(args.state) != tag or not prepare_restart():
+                            print('PvP: no se pudo recargar el estado inicial.', flush=True)
+                            return 0 if stop_requested(args) else 1
+                        pine, core = connect(args)
+                        if not core.frozen() or core.get('frame') != initial_frame:
+                            print('PvP: el emulador no quedó en el fotograma inicial.', flush=True)
+                            return 1
+                        apply_config(args, core, tag)
+                    node = node.restarted(core, nonce)
+                    restart.attach(node)
+                    session = NetplaySession(core, node)
+                    flow = GameFlow(pine)
+                    board = scoreboard.start_for_session(
+                        args, pine, is_host, room=getattr(poller, 'room_id', '') if poller else '',
+                        online=server_mode, node=node)
+                    replay = start_replay(node)
+                    seen = soft_seen = shift_seen = tick_seen = watch_seen = sel_seen = force_seen = 0
+                    last, last_frame = time.time(), 0
+                    continue
             if fixture_deadline and not node.started and time.monotonic() >= fixture_deadline:
                 print(f'ZeroTier: conexión agotada. {fixture_udp_timeout(node)}', flush=True)
                 return 1
@@ -1202,9 +1287,12 @@ def play_connected(args, is_host, server_mode, pine, core):
                 if path != last_path:
                     print(f'connection: {path}')
                     last_path = path
+            restarting = restart is not None and restart.previous is not None
+            if watch_announce is not None and replay is not None:
+                watch_announce.tick('playing' if node.started or restarting else 'waiting')
             if poller is not None:
-                poller.status = 'playing' if node.started else 'waiting'
-                guest = poller.take_guest()
+                poller.status = 'playing' if node.started or restarting else 'waiting'
+                guest = None if restarting else poller.take_guest()
                 if guest:
                     node.add_expected_peer(2, 1, tuple(guest['addr']), poller.lan_cands(guest))
                     print(f"{guest.get('nick') or 'a guest'} joined the room: connecting ...")
@@ -1219,7 +1307,7 @@ def play_connected(args, is_host, server_mode, pine, core):
                     names, pings = node.info()
                     announcer.tick('playing', guest=names[1], ping=pings[1] if pings[1] != 0xFFFFFFFF else None)
                 else:
-                    announcer.tick('playing' if node.started else 'waiting')
+                    announcer.tick('playing' if node.started or restarting else 'waiting')
             if time.time() - info_at >= 0.5:                # nicks + ping for the on-screen display (Online.c)
                 info_at = time.time()
                 flow.report()
@@ -1314,6 +1402,10 @@ def play_connected(args, is_host, server_mode, pine, core):
         pass
     finally:
         presence_stop.set()
+        if invite is not None:
+            invite.unlink(missing_ok=True)
+        if restart is not None:
+            restart.close()
         if room_publisher is not None:
             room_publisher.close()
         if board is not None:
@@ -1326,19 +1418,33 @@ def play_connected(args, is_host, server_mode, pine, core):
             sym_server.close()
         if announcer is not None:
             announcer.close()
+        if watch_announce is not None:
+            watch_announce.close()
         if poller is not None:
             poller.close()                             # deletes the room on the server
         try:
             node.close()
         finally:
-            print_rng_diag(core)                       # before the filter is switched off (the block stays readable)
-            core.stop()                                # active = 0: the real pads again
-            _fine_timer(False)
-            print('stopped: the game reads the real pads again')
+            try:
+                if core is not None:
+                    print_rng_diag(core)
+                    core.stop()
+                else:
+                    # Loading failed after closing the previous PINE connection.
+                    try:
+                        pine, core = connect(args)
+                        core.stop()
+                    except (SystemExit, OSError, PineError):
+                        pass
+            finally:
+                if pine is not initial_pine:
+                    pine.close()
+                _fine_timer(False)
+                print('stopped: the game reads the real pads again')
     return 0
 
 
-def main(argv=None, *, prepare_fixture=None):
+def main(argv=None, *, prepare_fixture=None, prepare_restart=None, prepare_watch=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--symbols', default='temp_build/build/symbols.json')
     ap.add_argument('--pine-slot', type=int, default=28011)
@@ -1429,7 +1535,11 @@ def main(argv=None, *, prepare_fixture=None):
         q.add_argument('--bind-address', default='0.0.0.0', help='local IPv4 for direct UDP connections')
         q.add_argument('--spectator-port', type=int, default=0, help='TCP port for read-only spectators (0 = off)')
         if name == 'watch':
+            q.add_argument('--follow-pvp', action='store_true', help='reconnect when the host restarts the PvP match')
             q.add_argument('--preloaded-state', action='store_true', help=argparse.SUPPRESS)
+        if name != 'watch':
+            q.add_argument('--pvp-spectators', choices=('un5', 'un6'), help='enable PvP spectators')
+            q.add_argument('--pvp-spectator-address', default='', help='configured ZeroTier IPv4 for PvP viewers')
         if name == 'host':
             q.add_argument('--expect-guest-ip', default='', help=argparse.SUPPRESS)
             q.add_argument('--room-file', default=None, help=argparse.SUPPRESS)
@@ -1454,7 +1564,7 @@ def main(argv=None, *, prepare_fixture=None):
         return hill_mode.command(args)
     if args.cmd == 'watch':
         from spectator import cmd_watch
-        return cmd_watch(args)
+        return cmd_watch(args, prepare_watch) if prepare_watch is not None else cmd_watch(args)
     if args.cmd == 'prepare':
         return cmd_prepare(args)
     if args.cmd == 'solo':
@@ -1468,6 +1578,8 @@ def main(argv=None, *, prepare_fixture=None):
         ap.error('--round-robin requiere un cruce y carga automática del estado.')
     if args.tournament_fixture and can_reload:
         return run_tournament(args, prepare_fixture)
+    if prepare_restart is not None:
+        return cmd_play(args, args.cmd == 'host', prepare_restart=prepare_restart)
     return cmd_play(args, args.cmd == 'host')
 
 

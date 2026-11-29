@@ -8,7 +8,7 @@ import zipfile
 
 import release_info
 import updater
-from mobile.updates import download_update
+from mobile.updates import download_update, emulator_closed_for_update
 
 
 def apk_bytes():
@@ -20,6 +20,24 @@ def apk_bytes():
 
 
 class AndroidUpdateTests(unittest.TestCase):
+    def test_recent_playing_session_is_not_interrupted(self):
+        with patch('mobile.updates.socket.create_connection') as connect:
+            self.assertFalse(emulator_closed_for_update({'phase': 'playing', 'time': 95}, 28011, now=100))
+        connect.assert_not_called()
+
+    def test_closed_emulator_is_detected_on_the_sessions_own_pine_port(self):
+        state = {'phase': 'waiting', 'time': 99, 'pine_slot': 28012}
+        with patch('mobile.updates.socket.create_connection', side_effect=ConnectionRefusedError) as connect:
+            self.assertTrue(emulator_closed_for_update(state, 28011, now=100))
+        connect.assert_called_once_with(('127.0.0.1', 28012), timeout=.25)
+
+    def test_open_or_unresponsive_pine_does_not_justify_stopping_the_service(self):
+        state = {'phase': 'playing', 'time': 50}
+        with patch('mobile.updates.socket.create_connection'):
+            self.assertFalse(emulator_closed_for_update(state, 28011, now=100))
+        with patch('mobile.updates.socket.create_connection', side_effect=TimeoutError):
+            self.assertFalse(emulator_closed_for_update(state, 28011, now=100))
+
     def release(self, payload):
         name = release_info.ASSET_NAMES['android']
         url = f'https://github.com/{release_info.REPOSITORY}/releases/download/v0.1.9A/{name}'

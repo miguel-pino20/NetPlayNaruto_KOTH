@@ -48,7 +48,7 @@ def resolve_zerotier_host(value, local_address=''):
     return validate_address(value)
 
 
-def discover_zerotier_rooms(local_address, session=None):
+def discover_zerotier_rooms(local_address, session=None, *, include_playing=False):
     from concurrent.futures import ThreadPoolExecutor
     from time import monotonic, sleep
     from rooms import RoomListener, ZEROTIER_GAME_PORT, django_rooms, uses_interface
@@ -69,7 +69,7 @@ def discover_zerotier_rooms(local_address, session=None):
             raise OSError(listener.error)
         rooms.update(((room['ip'], room['port']), room) for room in listener.poll())
         return [room for room in rooms.values()
-                if room['status'] == 'waiting' and room.get('game') in ('un5', 'un6')
+                if (include_playing or room['status'] == 'waiting') and room.get('game') in ('un5', 'un6')
                 and room['port'] == ZEROTIER_GAME_PORT and room['ip'] != local_address
                 and uses_interface(room['ip'], local_address)]
     finally:

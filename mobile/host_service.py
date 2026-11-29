@@ -1,4 +1,5 @@
 """Foreground host service entry point, intentionally independent of Kivy."""
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ from backend import configure_storage
 from mobile_locale import set_language, tr
 
 
-def show_notification(transport='direct', role='host'):
+def show_notification(transport='direct', role='host', message=None, incoming=False):
     # p4a's default channel has IMPORTANCE_NONE. Use a visible, ongoing channel
     # for this user-started network session instead of an invisible notification.
     from jnius import autoclass
@@ -25,11 +26,25 @@ def show_notification(transport='direct', role='host'):
     pending = PendingIntent.getActivity(service, 0, intent,
                                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
     Builder = autoclass('android.app.Notification$Builder')
+    if message is None:
+        message = (tr('Coordinando turnos con Django') if role == 'koth'
+                   else tr('Conectando como espectador…') if role == 'watch'
+                   else tr('Sala UN5 · esperando jugador 2') if transport == 'server'
+                   else tr('Esperando jugador 2 · UDP 47400'))
     notification = (Builder(service, channel_id).setSmallIcon(service.getApplicationInfo().icon)
-                    .setContentTitle('Naruto Netplay · ' + ({'host': 'Host P1', 'guest': tr('Cliente P2'), 'koth': 'KOTH'}[role]))
-                    .setContentText(tr('Coordinando turnos con Django') if role == 'koth' else tr('Sala UN5 · esperando jugador 2') if transport == 'server' else tr('Esperando jugador 2 · UDP 47400'))
+                    .setContentTitle('Naruto Netplay · ' + ({'host': 'Host P1', 'guest': tr('Cliente P2'), 'koth': 'KOTH', 'watch': tr('Espectador')}[role]))
+                    .setContentText(message)
                     .setContentIntent(pending).setOngoing(True).build())
     service.startForeground(1, notification)
+    if incoming:
+        restart_channel = 'un5_netplay_restart'
+        manager.createNotificationChannel(Channel(restart_channel, tr('Solicitar reinicio'), Manager.IMPORTANCE_HIGH))
+        alert = (Builder(service, restart_channel).setSmallIcon(service.getApplicationInfo().icon)
+                 .setContentTitle('Naruto Netplay').setContentText(message).setContentIntent(pending)
+                 .setAutoCancel(True).build())
+        manager.notify(2, alert)
+    else:
+        manager.cancel(2)
 
 
 def main():
@@ -46,6 +61,10 @@ def main():
     except BlockingIOError:
         return
     terminal_message = ''
+    from pvp_restart import MESSAGES, paths as restart_paths
+    from spectator import invitation_path
+    for path in (*restart_paths(config['stop_file']), invitation_path(config['stop_file'])):
+        path.unlink(missing_ok=True)
 
     def report(state, message):
         room_id = config.get('room_id', '') if config.get('role') == 'guest' else ''
@@ -60,7 +79,8 @@ def main():
                                  'room_id': room_id, 'transport': config.get('transport', 'direct'),
                                  'role': config.get('role', 'host'),
                                  'tournament': bool(config.get('fixture')),
-                                 'time': time.time(), 'pid': os.getpid()}, private=True)
+                                 'time': time.time(), 'pid': os.getpid(),
+                                 'pine_slot': config['pine_slot']}, private=True)
 
     class StatusOutput:
         def __init__(self, output):
@@ -73,7 +93,21 @@ def main():
                 line, self.pending = self.pending.split('\n', 1)
                 if config.get('role') == 'koth':
                     continue
-                if line.startswith('ZeroTier: conexión agotada.'):
+                if config.get('role') == 'watch' and line.startswith(('Espectador:', 'ESPECTADOR:')):
+                    if line.startswith('ESPECTADOR:'):
+                        report('playing', tr('Reproduciendo el combate.'))
+                    else:
+                        terminal_message = line
+                        report('waiting', line)
+                elif line.startswith('PVP_RESTART '):
+                    phase = line.split()[-1]
+                    message = MESSAGES.get(phase, 'Partida activa.')
+                    if phase == 'reloading':
+                        message = 'Vuelve a ARMSX2 y pulsa Reanudar.'
+                    with suppress(Exception):
+                        show_notification(config.get('transport', 'direct'), config.get('role', 'host'), tr(message),
+                                          incoming=phase == 'incoming')
+                elif line.startswith(('PvP:', 'ZeroTier: conexión agotada.')):
                     terminal_message = line
                 elif line.startswith('ZeroTier:'):
                     report('waiting', line)
@@ -118,6 +152,12 @@ def main():
     except BaseException as error:
         report('error', str(error))
     finally:
+        with suppress(Exception):
+            from jnius import autoclass
+            service = autoclass('org.kivy.android.PythonService').mService
+            if service is not None:
+                context = autoclass('android.content.Context')
+                service.getSystemService(context.NOTIFICATION_SERVICE).cancel(2)
         if overlay is not None:
             overlay.close()
         sys.stdout = output

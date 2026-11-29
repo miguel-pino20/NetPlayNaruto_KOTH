@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import hmac
 import json
+import ipaddress
+from pathlib import Path
+import re
 import queue
 import socket
 import struct
@@ -43,8 +46,9 @@ def send_json(sock, data):
 
 
 class ReplayServer:
-    def __init__(self, port, key, tag, symbols, delay, bind='0.0.0.0'):
+    def __init__(self, port, key, tag, symbols, delay, bind='0.0.0.0', *, pvp=None):
         self.key, self.tag, self.symbols, self.delay = key, tag, symbols, delay
+        self.pvp = pvp
         self.pending = queue.Queue(maxsize=4096)
         self.history = []
         self.cursor = 0
@@ -131,6 +135,10 @@ class ReplayServer:
         try:
             conn.settimeout(2)
             hello = read_json(conn)
+            if isinstance(hello, dict) and hello.get('action') == 'pvp-spectator':
+                if self.pvp is not None and hello.get('room') == self.pvp['room'] and hello.get('tag') == self.tag:
+                    send_json(conn, {'code': f"{self.pvp['game']}-{self.tag}-{self.key}"})
+                return
             if (not isinstance(hello, dict) or not isinstance(hello.get('key'), str)
                     or not hmac.compare_digest(hello['key'], self.key)
                     or hello.get('tag') != self.tag or hello.get('symbols') != self.symbols):
@@ -164,11 +172,14 @@ class ReplayClient:
         self.records = queue.Queue(maxsize=256)
         self.done = threading.Event()
         self.error = None
+        self.idle_timeout = 15 if delay else 120
         self.sock = socket.create_connection(address, timeout=3)
         try:
             send_json(self.sock, {'key': key, 'tag': tag, 'symbols': symbols})
             hello = read_json(self.sock)
-            if hello != {'version': 1, 'tag': tag, 'symbols': symbols, 'delay': delay}:
+            if (not isinstance(hello, dict) or hello.get('version') != 1 or hello.get('tag') != tag
+                    or hello.get('symbols') != symbols or type(hello.get('delay')) is not int
+                    or not 0 <= hello['delay'] <= 10 or (delay and hello['delay'] != delay)):
                 raise ValueError('La transmisión usa otro juego, estado o delay.')
             self.sock.settimeout(1)
         except BaseException:
@@ -185,7 +196,7 @@ class ReplayClient:
                 try:
                     chunk = self.sock.recv(FRAME.size-len(data))
                 except socket.timeout:
-                    if time.monotonic()-last > 15:
+                    if time.monotonic()-last > self.idle_timeout:
                         raise EOFError('El host dejó de transmitir.')
                     continue
                 if not chunk:
@@ -275,7 +286,104 @@ def connect_best_source(sources, key, tag, symbols, delay):
     return results[0]
 
 
-def cmd_watch(args):
+PVP_PORT = 47401
+
+
+def invitation_path(stop_file):
+    return Path(stop_file).with_suffix('.spectator.json')
+
+
+def save_pvp_invite(path, game, tag, key):
+    from appdata import write_json
+    write_json(path, {'code': f'{game}-{tag}-{key}'}, private=True)
+
+
+def read_pvp_invite(path):
+    with path.open(encoding='utf-8') as file:
+        return json.load(file)['code']
+
+
+def parse_pvp_invitation(address, invitation):
+    try:
+        host = ipaddress.IPv4Address(address.strip())
+        if host.is_unspecified or host.is_loopback or host.is_multicast:
+            raise ValueError
+    except ValueError:
+        raise ValueError('Introduce una IPv4 del anfitrión accesible desde tu red.') from None
+    match = re.fullmatch(r'(un[56])-([0-9a-f]{16})-([0-9a-f]{32})', invitation.strip().lower())
+    if not match:
+        raise ValueError('El código de espectador no es válido.')
+    game, tag, key = match.groups()
+    return f'{host}:{PVP_PORT}', game, tag, key
+
+
+def zerotier_sources(room_id, tag, address):
+    from rooms import RoomListener, uses_interface
+
+    listener = RoomListener(zerotier_address=address)
+    try:
+        deadline = time.monotonic() + 1.2
+        while not listener.error:
+            hosts = [room['ip'] for room in listener.poll()
+                     if room.get('spectator_room') == room_id and room['tag'] == tag
+                     and room['port'] == PVP_PORT and room['ip'] != address
+                     and uses_interface(room['ip'], address)]
+            if hosts or time.monotonic() >= deadline:
+                return hosts
+            time.sleep(0.1)
+        return []
+    finally:
+        listener.close()
+
+
+def selected_pvp_room(room, *, direct, api=None, zerotier_address=""):
+    """Resolve a listed PvP room without occupying a player slot."""
+    room_id = '' if direct else room['id']
+    details = room if direct else api.get_room(room_id)
+    tag = details['tag']
+    if direct:
+        addresses = [room['ip']]
+    else:
+        from rooms import uses_interface
+
+        host = details.get('host') or {}
+        guest = details.get('guest') or {}
+        public = [host.get('addr') or details.get('addr'), guest.get('addr')]
+        local = [*(host.get('lan') or []), *(guest.get('lan') or [])]
+        addresses = [entry[0] for entry in [*local, *public]
+                     if isinstance(entry, (list, tuple)) and entry and isinstance(entry[0], str)]
+        ip = details.get('ip') or room.get('ip')
+        if isinstance(ip, str):
+            addresses.append(ip)
+        if zerotier_address:
+            addresses.sort(key=lambda addr: not uses_interface(addr, zerotier_address))
+            addresses = zerotier_sources(room_id, tag, zerotier_address) + addresses
+    for address in dict.fromkeys(addresses):
+        try:
+            with socket.create_connection((str(ipaddress.IPv4Address(address)), PVP_PORT), timeout=1.5) as conn:
+                send_json(conn, {'action': 'pvp-spectator', 'room': room_id, 'tag': tag})
+                response = read_json(conn)
+            endpoint, game, state, key = parse_pvp_invitation(address, response['code'])
+            if state == tag and details.get('game', game) == game:
+                return endpoint, game, state, key
+        except (OSError, ValueError, EOFError, KeyError, TypeError):
+            continue
+    raise ValueError('No se pudo abrir la transmisión de esta sala. El anfitrión debe permitir espectadores y tener el TCP 47401 accesible.')
+
+
+def cmd_watch(args, prepare=None):
+    from netplay import stop_requested
+    while not stop_requested(args):
+        if prepare is not None and not prepare():
+            return 1
+        result = watch_once(args)
+        if result != 2 or not getattr(args, 'follow_pvp', False):
+            return result
+        print('Espectador: esperando una nueva transmisión del anfitrión…', flush=True)
+    return 0
+
+
+def watch_once(args):
     from hill import file_tag
     from netplay import apply_config, connect, load_match_state, stop_requested
     import os
@@ -293,6 +401,7 @@ def cmd_watch(args):
             raise ValueError('El save state del espectador no está congelado.')
         tag = file_tag(args.state)
         apply_config(args, core, tag)
+        symbol_tag = file_tag(args.symbols)
         ip, _, port = args.connect.rpartition(':')
         sources = json.loads(os.environ.get('UN5_SPECTATOR_SOURCES', '[]'))
         if not sources:
@@ -301,7 +410,7 @@ def cmd_watch(args):
         deadline = time.monotonic()+45
         while not stop_requested(args):
             try:
-                latency, client, selected = connect_best_source(sources, key, tag, file_tag(args.symbols), args.delay)
+                latency, client, selected = connect_best_source(sources, key, tag, symbol_tag, args.delay)
                 print(f"Espectador: fuente {selected.get('name', selected['address'])} "
                       f"({selected['address']}:{selected['port']}), respuesta TCP {latency*1000:.0f} ms.", flush=True)
                 break
@@ -320,7 +429,8 @@ def cmd_watch(args):
             if player.step():
                 last_progress = time.monotonic()
             if client.error and client.records.empty() and (player.pending is None or time.monotonic()-last_progress > 2):
-                raise EOFError(client.error)
+                print(f'Espectador: {client.error}', flush=True)
+                return 2 if getattr(args, 'follow_pvp', False) else 1
             time.sleep(0.001)
         return 0
     except (OSError, EOFError, ValueError) as error:

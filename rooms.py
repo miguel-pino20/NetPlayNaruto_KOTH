@@ -134,10 +134,12 @@ def clean_nick(value, limit=15):
 
 
 # ---- packets ----------------------------------------------------------------------------------------------------------
-def encode_room(nick, port, delay, tag, status='waiting', game=None, *, guest='', ping=None):
+def encode_room(nick, port, delay, tag, status='waiting', game=None, *, guest='', ping=None, spectator_room=None):
     body = {'n': clean_nick(nick) or 'Player', 'p': int(port), 'd': int(delay), 't': str(tag), 's': status}
     if game is not None:
         body['g'] = game
+    if spectator_room:
+        body['spectator_room'] = spectator_room
     if status == 'playing' and guest:
         body['guest'] = clean_nick(guest)
     if status == 'playing' and ping is not None:
@@ -169,7 +171,11 @@ def parse_room(data, addr):
         return None
     room = {'nick': clean_nick(nick) or 'Player', 'ip': addr[0], 'port': port, 'delay': delay, 'tag': tag,
             'status': status}
-    if body.get('g') in ('un5', 'un6'):
+    spectator_room = body.get('spectator_room')
+    if (isinstance(spectator_room, str) and len(spectator_room) <= 64 and spectator_room
+            and all(char.isalnum() or char in '_-' for char in spectator_room)):
+        room['spectator_room'] = spectator_room
+    elif body.get('g') in ('un5', 'un6'):
         room['game'] = body['g']
     if status == 'playing':
         guest = body.get('guest')
@@ -252,12 +258,12 @@ class RoomAnnouncer:
     network (Radmin included) instead of only the default one."""
 
     def __init__(self, nick, port, delay, tag, interval=ANNOUNCE_EVERY, dest_port=DISCOVERY_PORT, targets=None,
-                 *, bind_ip=None, game=None):
+                 *, bind_ip=None, game=None, spectator_room=None):
         self.nick, self.port, self.delay, self.tag = clean_nick(nick) or 'Player', int(port), int(delay), str(tag)
         self.interval, self.dest_port = interval, dest_port
         self.routes, self.ips, self.sent, self._last = [], [], 0, None
-        self.game = game
-        if game and bind_ip:
+        self.game, self.spectator_room = game, spectator_room
+        if (game or spectator_room) and bind_ip:
             self.dest_port = ZEROTIER_DISCOVERY_PORT
             sock = self._socket(bind_ip, multicast=True)
             if sock:
@@ -297,7 +303,8 @@ class RoomAnnouncer:
         if self._last is not None and now - self._last < self.interval:
             return False
         self._last = now
-        packet = encode_room(self.nick, self.port, self.delay, self.tag, status, self.game, guest=guest, ping=ping)
+        packet = encode_room(self.nick, self.port, self.delay, self.tag, status, self.game, guest=guest, ping=ping,
+                             spectator_room=self.spectator_room)
         for sock, targets in self.routes:
             for target in targets:
                 try:

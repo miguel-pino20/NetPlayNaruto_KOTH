@@ -19,6 +19,32 @@ def tr(message, **values):
 
 # Spanish source text maps to English and Brazilian Portuguese.
 TRANSLATIONS = {
+    'Observar sala seleccionada': ('Watch selected room', 'Assistir à sala selecionada'),
+    'Permitir espectadores': ('Allow spectators', 'Permitir espectadores'),
+    'Observar partida': ('Watch match', 'Assistir à partida'),
+    'Copiar código de espectador': ('Copy spectator code', 'Copiar código de espectador'),
+    'Código copiado. Compártelo junto con tu IPv4 de LAN o ZeroTier.': ('Code copied. Share it along with your LAN or ZeroTier IPv4 address.', 'Código copiado. Compartilhe com seu IPv4 da LAN ou do ZeroTier.'),
+    'IPv4 del anfitrión': ('Host IPv4 address', 'IPv4 do anfitrião'),
+    'Código de espectador': ('Spectator code', 'Código de espectador'),
+    'Detén la sesión activa antes de observar una partida.': ('Stop the active session before watching a match.', 'Encerre a sessão ativa antes de assistir a uma partida.'),
+    'Conectando como espectador…': ('Connecting as a spectator…', 'Conectando como espectador…'),
+    'Solicitar reinicio': ('Request restart', 'Solicitar reinício'),
+    'Aceptar reinicio': ('Accept restart', 'Aceitar reinício'),
+    'Rechazar reinicio': ('Decline restart', 'Recusar reinício'),
+    'Tu rival quiere reiniciar la partida.': ('Your opponent wants to restart the match.', 'Seu adversário quer reiniciar a partida.'),
+    'Esperando confirmación del rival.': ('Waiting for your opponent to confirm.', 'Aguardando a confirmação do adversário.'),
+    'Reinicio aceptado. Esperando al rival.': ('Restart accepted. Waiting for your opponent.', 'Reinício aceito. Aguardando o adversário.'),
+    'Recargando el estado inicial…': ('Reloading the initial save state…', 'Recarregando o estado inicial…'),
+    'El rival rechazó el reinicio.': ('Your opponent declined the restart.', 'O adversário recusou o reinício.'),
+    'La solicitud de reinicio venció.': ('The restart request expired.', 'A solicitação de reinício expirou.'),
+    'Partida reiniciada.': ('Match restarted.', 'Partida reiniciada.'),
+    'Partida activa.': ('Match in progress.', 'Partida em andamento.'),
+    'Netplay todavía está iniciando la partida.': ('Netplay is still starting the match.', 'O Netplay ainda está iniciando a partida.'),
+    'Sesión finalizada.': ('Session ended.', 'Sessão encerrada.'),
+    'Cerrando el servicio de Netplay para actualizar…': (
+        'Closing the Netplay service to update…', 'Encerrando o serviço do Netplay para atualizar…'),
+    'El servicio de Netplay aún no se cerró. Intenta actualizar de nuevo.': (
+        'The Netplay service has not stopped. Try updating again.', 'O serviço do Netplay ainda não encerrou. Tente atualizar novamente.'),
     'Buscar por nombre': ('Search by name', 'Buscar por nome'),
     'No se encontraron artículos con ese nombre.': ('No items match that name.', 'Nenhum artigo corresponde a esse nome.'),
     'Vista previa': ('Preview', 'Prévia'),

@@ -160,6 +160,7 @@ class Node:
         self.closed_reason = None
         self.closed_member = None
         self.sel_sync = True                                 # host-authoritative selection (--no-force-sel turns it off)
+        self.restart = None
         self.replay = None                                  # optional read-only spectator archive; never a peer
         self.sel_seq = None
         self.sel_words = None
@@ -359,6 +360,10 @@ class Node:
                     continue                                 # (an old WHOAMI answer, a stranger ...)
                 via_relay, data = True, data[5:]
             if self.relay_only and not via_relay:
+                continue
+            if data[:4] == b'RST1':
+                if self.restart is not None:
+                    self.restart.receive(data, addr, via_relay)
                 continue
             if data[:4] in (b'SCQ1', b'SCR1'):
                 self._receive_score(data, addr, via_relay)
@@ -728,6 +733,21 @@ class Node:
                 self.replay.close()
                 self.replay = None
         self._prune()
+
+    def restarted(self, core, nonce):
+        """Begin a fresh lockstep epoch on the same established network route."""
+        old_peers = list(self.peers.values())
+        node = Node(core, self.member, self.slot, 0, self.active, delay=self.delay, tag=self.tag,
+                    name=self.name, host=None if self.is_host else old_peers[0].addr,
+                    first_capture=self.first_capture, sock=self.sock, relay=self.relay,
+                    relay_only=self.relay_only, epoch=nonce.hex(), roster_locked=True)
+        node.desync_stop, node.sel_sync = self.desync_stop, self.sel_sync
+        node.tick_barrier, node.watch_log = self.tick_barrier, self.watch_log
+        for peer in old_peers:
+            node.add_expected_peer(peer.member, peer.slot, peer.addr, peer.cands)
+            current = node.peers[peer.member]
+            current.direct_rx, current.relay_rx = peer.direct_rx, peer.relay_rx
+        return node
 
     def close(self, reason=wire.BYE_DONE):
         self._release_hold()

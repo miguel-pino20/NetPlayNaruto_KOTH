@@ -48,6 +48,8 @@ avatar.png
 # ---- Runtime files and updater state ----
 .update_commit
 un5_stop_*.flag
+un5_stop_*.restart-*.json*
+un5_stop_*.spectator.json*
 *.log
 
 # ---- Python ----

@@ -1,14 +1,38 @@
 """GitHub downloads share PC verification; installation belongs to Android."""
 from pathlib import Path
 import os
+import socket
 import tempfile
 import threading
+import time
 
 
 if __package__:
     from .mobile_locale import tr
 else:
     from mobile_locale import tr
+
+
+def emulator_closed_for_update(state, fallback_port, *, now=None):
+    """A refused loopback connection can justify stopping an abandoned service."""
+    phase = state.get('phase')
+    updated = state.get('time')
+    now = time.time() if now is None else now
+    age = now - updated if isinstance(updated, (int, float)) else None
+    if phase == 'playing' and (age is None or age < 12):
+        return False
+    if phase == 'starting' and (age is None or age < 4):
+        return False
+    try:
+        port = int(state.get('pine_slot', fallback_port))
+        if not 1 <= port <= 65535:
+            return False
+        with socket.create_connection(('127.0.0.1', port), timeout=.25):
+            return False
+    except ConnectionRefusedError:
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def download_update(directory, release):

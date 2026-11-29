@@ -480,6 +480,10 @@ class Backend(DiscordMixin):
         project, base = self.base_command(cfg, allow_missing_symbols)
         save_config(cfg)
         self._unlink_stop_file()
+        from pvp_restart import paths as restart_paths
+        from spectator import invitation_path
+        for path in (*restart_paths(self.stop_file), invitation_path(self.stop_file)):
+            path.unlink(missing_ok=True)
         args = [str(a) for a in args]
         cmd = base + args
         self.last_cmd = subprocess.list2cmdline(cmd)

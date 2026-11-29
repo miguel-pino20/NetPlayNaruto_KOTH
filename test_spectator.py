@@ -350,5 +350,81 @@ class SpectatorTests(unittest.TestCase):
         self.assertTrue(peer.hello)
 
 
+class PvpSpectatorTests(unittest.TestCase):
+    def test_pvp_code_and_negotiated_delay(self):
+        token = '3' * 32
+        tag, symbols = '1' * 16, '2' * 16
+        self.assertEqual(spectator.parse_pvp_invitation('10.4.5.6', f'un6-{tag}-{token}'),
+                         ('10.4.5.6:47401', 'un6', tag, token))
+        with self.assertRaises(ValueError):
+            spectator.parse_pvp_invitation('0.0.0.0', f'un6-{tag}-{token}')
+        server = spectator.ReplayServer(0, token, tag, symbols, 5, bind='127.0.0.1')
+        self.addCleanup(server.close)
+        address = ('127.0.0.1', server.port)
+        client = spectator.ReplayClient(address, token, tag, symbols, 0)
+        self.addCleanup(client.close)
+        with self.assertRaises(EOFError):
+            spectator.ReplayClient(address, '4' * 32, tag, symbols, 0)
+
+    def test_listed_zerotier_and_netplay_rooms_resolve_without_joining(self):
+        tag, key, ip = '1' * 16, '3' * 32, '10.4.5.6'
+        connect = socket.create_connection
+        for direct, room_id in ((True, ''), (False, 'relay-room')):
+            with self.subTest(direct=direct):
+                server = spectator.ReplayServer(0, key, tag, '2' * 16, 3, bind='127.0.0.1',
+                                                pvp={'game': 'un6', 'room': room_id})
+                self.addCleanup(server.close)
+                api = Mock()
+                api.get_room.return_value = {'tag': tag, 'host': {'addr': [ip, 47400]}, 'game': 'un6'}
+                room = {'id': room_id, 'ip': ip, 'game': 'un6', 'tag': tag, 'status': 'playing'}
+                with patch('spectator.socket.create_connection',
+                           side_effect=lambda _, **kw: connect(('127.0.0.1', server.port), **kw)):
+                    self.assertEqual(spectator.selected_pvp_room(room, direct=direct, api=api),
+                                     (ip + ':47401', 'un6', tag, key))
+                    if not direct:
+                        with self.assertRaises(ValueError):
+                            spectator.selected_pvp_room(dict(room, id='other-room'), direct=False, api=api)
+                api.join_room.assert_not_called()
+
+    def test_netplay_prefers_either_players_zerotier_route(self):
+        api = Mock()
+        tag, key = '1' * 16, '2' * 32
+        api.get_room.return_value = {'tag': tag, 'game': 'un6',
+                                     'host': {'addr': ['203.0.113.4', 47400]},
+                                     'guest': {'lan': [['10.2.3.4', 52000]]}}
+        responses = [OSError('unreachable'), {'code': f'un6-{tag}-{key}'}]
+
+        def read(_):
+            response = responses.pop(0)
+            if isinstance(response, OSError):
+                raise response
+            return response
+
+        with (patch('spectator.zerotier_sources', return_value=['10.2.3.8']),
+              patch('rooms.uses_interface', side_effect=lambda ip, _: ip.startswith('10.')),
+              patch('spectator.socket.create_connection') as connect,
+              patch('spectator.read_json', side_effect=read)):
+            result = spectator.selected_pvp_room({'id': 'room'}, direct=False, api=api,
+                                                 zerotier_address='10.2.3.2')
+        self.assertEqual(result, ('10.2.3.4:47401', 'un6', tag, key))
+        self.assertEqual([call.args[0] for call in connect.call_args_list],
+                         [('10.2.3.8', 47401), ('10.2.3.4', 47401)])
+
+    def test_zerotier_spectator_discovery_does_not_announce_a_joinable_room(self):
+        import rooms
+        packet = rooms.encode_room('Player', 47401, 3, '1' * 16, 'playing', spectator_room='public-room')
+        room = rooms.parse_room(packet, ('10.2.3.4', 47401))
+        self.assertEqual(room['spectator_room'], 'public-room')
+        self.assertNotIn('game', room)
+
+    def test_following_reloads_local_state_after_a_stream_ends(self):
+        args = SimpleNamespace(follow_pvp=True)
+        prepare = Mock(return_value=True)
+        with patch('spectator.watch_once', side_effect=[2, 0]) as watch:
+            self.assertEqual(spectator.cmd_watch(args, prepare), 0)
+        self.assertEqual(prepare.call_count, 2)
+        self.assertEqual(watch.call_count, 2)
+
+
 if __name__ == '__main__':
     unittest.main()

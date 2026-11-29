@@ -116,15 +116,22 @@ def session_arguments(config):
     if transport not in ('direct', 'server'):
         raise ValueError(tr('Modo de conexión desconocido.'))
     role = config.get('role', 'host')
-    if role not in ('host', 'guest'):
+    if role not in ('host', 'guest', 'watch'):
         raise ValueError(tr('Rol desconocido.'))
     slot = int(config['pine_slot'])
     if not 1 <= slot <= 65535:
         raise ValueError(tr('Puerto PINE inválido.'))
+    if role == 'watch':
+        return ['--symbols', str(symbols), '--pine-slot', str(slot), '--stop-file', config['stop_file'],
+                'watch', '--state', str(state), '--preloaded-state', '--follow-pvp', '--connect', config['endpoint']]
     args = ['--symbols', str(symbols), '--pine-slot', str(slot), '--stop-file', config['stop_file'],
             role, '--state', str(state), '--delay', '3', '--auto-delay',
             '--nick', config.get('nick', 'Player1')]
     args += ['--port', '47400'] if role == 'host' else ['--bind-port', '0']
+    if config.get('spectators') and not config.get('fixture') and (role == 'host' or transport == 'server'):
+        args += ['--pvp-spectators', config['game']]
+        if transport == 'server' and config.get('address'):
+            args += ['--pvp-spectator-address', config['address']]
     if role == 'host':
         if transport == 'direct' and config.get('address') and config.get('announce_zerotier') and not config.get('fixture'):
             args += ['--announce-zerotier', config['game'], '--share-zerotier-state']
@@ -271,15 +278,21 @@ def run_host(config, report):
         report('preparing', tr('Estado, mandos y hook comprobados. Conectando…'))
         return True
 
-    if not config.get('fixture'):
+    observing = config.get('role') == 'watch'
+    if not config.get('fixture') and not observing:
         prepare()
     try:
+        if observing:
+            os.environ['UN5_SPECTATOR_KEY'] = config['spectator_key']
+            return netplay.main(argv, prepare_watch=prepare)
         if config.get('fixture'):
             os.environ['UN5_FIXTURE_LOGIN'] = token
         if config.get('fixture'):
             return netplay.main(argv, prepare_fixture=prepare)
-        return netplay.main(argv)
+        return netplay.main(argv, prepare_restart=prepare)
     finally:
+        if observing:
+            os.environ.pop('UN5_SPECTATOR_KEY', None)
         if config.get('fixture'):
             os.environ.pop('UN5_FIXTURE_LOGIN', None)
         # The UI can freeze ARMSX2 while stopping. Retry release after the user
