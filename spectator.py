@@ -21,6 +21,7 @@ FRAME = struct.Struct('<I24sI24sI14I')
 MAX_HISTORY = 64 * 1024 * 1024
 MAX_VIEWERS = 16
 SELECTION_EVENT = 0x80000000
+NAMES_EVENT = 0x40000000
 
 
 def read_exact(sock, size):
@@ -49,6 +50,7 @@ class ReplayServer:
     def __init__(self, port, key, tag, symbols, delay, bind='0.0.0.0', *, pvp=None):
         self.key, self.tag, self.symbols, self.delay = key, tag, symbols, delay
         self.pvp = pvp
+        self.names = None
         self.pending = queue.Queue(maxsize=4096)
         self.history = []
         self.cursor = 0
@@ -145,7 +147,13 @@ class ReplayServer:
                 return
             send_json(conn, {'version': 1, 'tag': self.tag, 'symbols': self.symbols, 'delay': self.delay})
             index = 0
+            last_names = None
             while not self.done.is_set():
+                names = self.names
+                if hello.get('player_names') is True and names is not None and names != last_names:
+                    p1, p2 = (name.encode('ascii', 'replace')[:15] for name in names)
+                    conn.sendall(FRAME.pack(NAMES_EVENT, p1, 0, p2, 0, *([0] * 14)))
+                    last_names = names
                 with self.changed:
                     # Condition.wait releases the lock while an idle viewer waits.
                     if index >= len(self.history):
@@ -172,10 +180,11 @@ class ReplayClient:
         self.records = queue.Queue(maxsize=256)
         self.done = threading.Event()
         self.error = None
+        self.names = None
         self.idle_timeout = 15 if delay else 120
         self.sock = socket.create_connection(address, timeout=3)
         try:
-            send_json(self.sock, {'key': key, 'tag': tag, 'symbols': symbols})
+            send_json(self.sock, {'key': key, 'tag': tag, 'symbols': symbols, 'player_names': True})
             hello = read_json(self.sock)
             if (not isinstance(hello, dict) or hello.get('version') != 1 or hello.get('tag') != tag
                     or hello.get('symbols') != symbols or type(hello.get('delay')) is not int
@@ -206,6 +215,11 @@ class ReplayClient:
                 if len(data) == FRAME.size:
                     record = FRAME.unpack(data)
                     data.clear()
+                    if record[0] == NAMES_EVENT:
+                        from node import clean_nick
+                        names = (record[index].split(b'\0', 1)[0].decode('ascii', 'replace') for index in (1, 3))
+                        self.names = tuple(clean_nick(name) for name in names)
+                        continue
                     while not self.done.is_set():
                         try:
                             self.records.put(record, timeout=0.2)
@@ -423,9 +437,14 @@ def watch_once(args):
         print('ESPECTADOR: reproduciendo desde el inicio. Tu mando no participa en el combate.', flush=True)
         player = ReplayPlayer(core, client.records)
         last_progress = time.monotonic()
+        shown_names = None
         # Keep HOLD=1: missing spectator data may freeze this PC indefinitely,
         # but cannot abort the match or send anything to its UDP participants.
         while not stop_requested(args):
+            if client.names is not None and client.names != shown_names:
+                from core_link import PING_UNKNOWN
+                shown_names = client.names
+                core.set_info(shown_names, (PING_UNKNOWN, PING_UNKNOWN))
             if player.step():
                 last_progress = time.monotonic()
             if client.error and client.records.empty() and (player.pending is None or time.monotonic()-last_progress > 2):

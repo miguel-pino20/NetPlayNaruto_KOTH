@@ -1313,6 +1313,8 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                 flow.report()
                 try:
                     names, pings = node.info()
+                    if replay is not None and node.ready():
+                        replay.names = tuple(names)
                     if board is not None:
                         board.set_nicks(names)
                     scores = fixture_results.score if fixture_results else koth_scores

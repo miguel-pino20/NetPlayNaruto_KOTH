@@ -351,6 +351,19 @@ class SpectatorTests(unittest.TestCase):
 
 
 class PvpSpectatorTests(unittest.TestCase):
+    def test_connected_spectator_receives_player_names_when_they_become_known(self):
+        server = spectator.ReplayServer(0, 'key', '1' * 16, '2' * 16, 3, bind='127.0.0.1')
+        self.addCleanup(server.close)
+        client = spectator.ReplayClient(('127.0.0.1', server.port), 'key', '1' * 16, '2' * 16, 3)
+        self.addCleanup(client.close)
+        self.assertIsNone(client.names)
+        server.names = ('Player One', 'Player Two')
+        deadline = time.monotonic() + 2
+        while client.names is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(client.names, ('Player One', 'Player Two'))
+        self.assertTrue(client.records.empty())
+
     def test_pvp_code_and_negotiated_delay(self):
         token = '3' * 32
         tag, symbols = '1' * 16, '2' * 16
