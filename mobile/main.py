@@ -1458,10 +1458,13 @@ class MobileApp(App):
         content = BoxLayout(orientation='vertical', padding=dp(8), spacing=dp(4), size_hint_y=None)
         content.bind(minimum_height=content.setter('height'))
         fields = []
-        for label, default in [('Nombre del evento', ''), ('Puntos para ganar (1–1000)', '5'),
-                               ('Cupo de jugadores (2–100)', '8')]:
+        for label, default, numeric in [('Nombre del evento', '', False),
+                                        ('Puntos para ganar (1–1000)', '5', True),
+                                        ('Cupo de jugadores (2–100)', '8', True)]:
             self.label_in(content, label, 14, 26)
-            field = TextInput(text=default, multiline=False, input_filter='int' if default else None)
+            field = TextInput(text=default, multiline=False, size_hint_y=None, height=dp(48),
+                              font_size=dp(16), input_type='number' if numeric else 'text',
+                              input_filter='int' if numeric else None)
             content.add_widget(field)
             fields.append(field)
         self.label_in(content, 'Juego', 14, 26)
