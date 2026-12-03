@@ -83,7 +83,7 @@ AVATAR_RETRY = 30.0                                    # s ate tentar baixar de 
 DEFAULTS = dict(mode="host", control="p1", room_id="", ignore_desync=False, state_dir="", lang="", show_background=True,
                 hill_url="", hill_address="", hill_ticket="", hill_event_id="", hill_player_name="", hill_spectators=True, hill_transport="zerotier",
                 zerotier_address="", zerotier_host="", zerotier_role="host", background_id="",
-                character_id="", character_version="", pvp_game="UN6")
+                character_id="", character_version="", banner_id="", banner_version="", pvp_game="UN6")
 
 # Valores fixos (antes eram campos na tela).
 FIXED = dict(pine_slot="28011", save_slot="1", load_slot="9", auto_copy=True, auto_load=True, fetch_state=True)

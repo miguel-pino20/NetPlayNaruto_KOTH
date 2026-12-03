@@ -34,7 +34,7 @@ from urllib.request import HTTPSHandler, Request, build_opener, urlopen
 from release_info import VERSION
 
 try:
-    from PIL import Image, ImageDraw, ImageOps, ImageTk
+    from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageSequence, ImageTk
 except ImportError:                                       # sem Pillow: a lista de salas fica sem avatares
     Image = None
 
@@ -46,12 +46,12 @@ from rooms import RoomListener, django_rooms, uses_interface
 from discord_auth import UA, NoRedirect, api_call, ssl_context
 from i18n import has, tr
 from koth_client import DEFAULT_URL, KOTH_STATES, event_for_ticket, game_downloads
-from launcher_account import DiscordDialog, FightHistory, ProfileDialog
+from launcher_account import DiscordDialog, FightHistory, ProfileDialog, StoreView
 from launcher_core import SERVER_ADDR
 from launcher_koth import KothPanel
 from launcher_tournaments import TournamentPanel
-from launcher_theme import (ACCENT, BG, BLUE, BORDER, COLORS, DIM, GREEN, MUTED, ON_ACCENT, PANEL, RED, TEXT, WARN,
-                            AvatarView, PillButton, RoundFrame, Segmented, Switch, apply_style)
+from launcher_theme import (ACCENT, ACCENT_HI, BG, BLUE, BORDER, COLORS, DIM, GREEN, MUTED, ON_ACCENT, PANEL, RED, TEXT, WARN,
+                            AvatarView, PillButton, RoundFrame, Segmented, Switch, _pill, apply_style)
 
 ROW_AV = 30                                               # lado do avatar (px) na lista de salas
 GUEST_PAD = " " * 11                                      # recuo do nome do guest (espaco do avatar)
@@ -204,7 +204,16 @@ class Launcher(tk.Tk):
         self._sync_rooms_preview()
 
     def _fetch_store_image(self, item_id, session, action, maximum, category="backgrounds", *, version=None):
+        data = self._fetch_store_asset(item_id, session, action, maximum, category, version=version)
+        with Image.open(io.BytesIO(data)) as source:
+            if source.format not in ("PNG", "JPEG", "WEBP") or max(source.size) > 4096:
+                raise ValueError(tr("store.invalid_image"))
+            return ImageOps.exif_transpose(source).convert("RGBA")
+
+    def _fetch_store_asset(self, item_id, session, action, maximum, category, *, version=None, animated=False):
         url = f"{DEFAULT_URL}/api/netplay/store/{category}/{item_id}/{action}/"
+        if animated:
+            url += "?animated=1"
         headers = {"User-Agent": UA, "X-Netplay-Session": session}
         if version:
             headers["If-Match"] = f'"{version}"'
@@ -219,10 +228,20 @@ class Launcher(tk.Tk):
             raise
         if len(data) > maximum:
             raise ValueError(tr("store.invalid_image"))
-        with Image.open(io.BytesIO(data)) as source:
-            if source.format not in ("PNG", "JPEG", "WEBP") or max(source.size) > 4096:
+        return data
+
+    def store_banner_preview(self, item, session):
+        data = self._fetch_store_asset(item["id"], session, "preview", 8 * 1024 * 1024,
+                                       "banners", animated=True)
+        frames = []
+        with Image.open(io.BytesIO(data), formats=("GIF", "PNG")) as source:
+            if source.width > 480 or source.height > 270 or source.n_frames > 480:
                 raise ValueError(tr("store.invalid_image"))
-            return ImageOps.exif_transpose(source).convert("RGBA")
+            for frame in ImageSequence.Iterator(source):
+                artwork = frame.convert("RGBA")
+                artwork.thumbnail((320, 60), Image.Resampling.LANCZOS)
+                frames.append((artwork, max(20, frame.info.get("duration", 100))))
+        return frames
 
     def store_thumbnail(self, item, session, category):
         item_id = int(item["id"])
@@ -242,7 +261,7 @@ class Launcher(tk.Tk):
                 candidate = self._character_folder(item_id, version) / "idle.png"
                 if candidate.is_file():
                     source_path = candidate
-            else:
+            elif category == "backgrounds":
                 source_path = self._cached_background(item)
         if source_path is not None:
             with Image.open(source_path) as source:
@@ -295,6 +314,43 @@ class Launcher(tk.Tk):
                 temporary.replace(path)
             finally:
                 temporary.unlink(missing_ok=True)
+
+    @staticmethod
+    def _banner_path(item_id, version):
+        item_id = str(item_id)
+        if item_id.isascii() and item_id.isdecimal() and re.fullmatch(r"[0-9a-f]{64}", version):
+            return core.DATA_DIR / "banners" / f"{item_id}-{version}.gif"
+        return None
+
+    def download_banner(self, item, session):
+        version = item.get("image_version") or ""
+        path = self._banner_path(item["id"], version)
+        if path is None:
+            raise ValueError(tr("store.invalid_image"))
+        if path.is_file():
+            return
+        data = self._fetch_store_asset(item["id"], session, "download", 12 * 1024 * 1024,
+                                       "banners", version=version)
+        with Image.open(io.BytesIO(data), formats=("GIF",)) as source:
+            if max(source.size) > 2048 or source.n_frames > 480 or source.width * source.height * source.n_frames > 64_000_000:
+                raise ValueError(tr("store.invalid_image"))
+            for frame in ImageSequence.Iterator(source):
+                frame.load()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                output.write(data)
+                output.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def select_banner(self, item=None):
+        self.v["banner_id"].set(str(item["id"]) if item else "")
+        self.v["banner_version"].set(item.get("image_version", "") if item else "")
+        self._reload_account_banner()
+        core.save_config({**self.raw(), "ignore_desync": False})
 
     def select_background(self, item_id):
         self.background_revision += 1
@@ -384,6 +440,7 @@ class Launcher(tk.Tk):
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True)
         self.history_view = None
+        self.store_view = None
         self._navigation(body)
 
         # Keep the existing session widgets available to callbacks while redesigning the main view.
@@ -622,7 +679,7 @@ class Launcher(tk.Tk):
 
     def _show_home_mascot(self):
         if self.home_mascot is not None:
-            if self.play_view_open or self.history_view is not None:
+            if self.play_view_open or self.history_view is not None or self.store_view is not None:
                 self.home_mascot.place_forget()
             else:
                 self.home_mascot.place(x=92, rely=1, y=-32, anchor="sw", width=220, height=290)
@@ -658,6 +715,9 @@ class Launcher(tk.Tk):
         self.history_nav = tk.Button(bar, text=tr("history.title"), command=self._open_history,
                                      bg=PANEL, fg=TEXT, activebackground=ACCENT, activeforeground=ON_ACCENT,
                                      padx=12, pady=5, relief="flat", borderwidth=0, takefocus=True)
+        self.store_nav = tk.Button(bar, text=tr("store.nav"), command=self._open_store,
+                                   bg=PANEL, fg=TEXT, activebackground=ACCENT, activeforeground=ON_ACCENT,
+                                   padx=12, pady=5, relief="flat", borderwidth=0, takefocus=True)
         self.close_play_btn = PillButton(bar, text="× " + tr("nav.close_view"), style="Small.TButton",
                                         command=self._close_play)
         if self.play_view_open:
@@ -667,6 +727,7 @@ class Launcher(tk.Tk):
         if not self.backend.account or not self.backend.session:
             return
         if self.history_view is None:
+            self._destroy_store()
             self.play_view_open = False
             self.session_view.pack_forget()
             self.history_view = FightHistory(self.session_view.master, self)
@@ -679,7 +740,24 @@ class Launcher(tk.Tk):
             self.history_view.destroy()
             self.history_view = None
 
+    def _open_store(self):
+        if not self.backend.account or not self.backend.session or self.store_view is not None:
+            return
+        self._destroy_history()
+        self.play_view_open = False
+        self.session_view.pack_forget()
+        self.store_view = StoreView(self.session_view.master, self)
+        self.store_view.pack(fill="both", expand=True, padx=22, pady=12)
+        self.close_play_btn.pack(side="right")
+        self._show_home_mascot()
+
+    def _destroy_store(self):
+        if self.store_view is not None:
+            self.store_view.destroy()
+            self.store_view = None
+
     def _open_play(self, section):
+        self._destroy_store()
         self._destroy_history()
         self.play_view_open = True
         self._show_home_mascot()
@@ -691,6 +769,7 @@ class Launcher(tk.Tk):
             self._rooms_refresh()
 
     def _close_play(self):
+        self._destroy_store()
         self._destroy_history()
         self.play_view_open = False
         self.session_view.pack_forget()
@@ -819,7 +898,7 @@ class Launcher(tk.Tk):
         previews = ((self.rooms_preview, self.rooms_tree), (self.koth_panel.list_background, self.koth_panel.tree))
         if Image is None:
             return
-        backdrop_canvases = [canvas for canvas in (self.brand, self.home_mascot, sidebar_mascot)
+        backdrop_canvases = [canvas for canvas in (self.brand, self.account_banner, self.home_mascot, sidebar_mascot)
                             if canvas is not None]
         default_path = Path(__file__).with_name("assets") / "background" / "background1.png"
         artwork = None
@@ -958,6 +1037,9 @@ class Launcher(tk.Tk):
 
     # ---- faixa da conta (cabecalho)
     def _account_strip(self, parent):
+        self.account_banner = None
+        if self._build_account_banner(parent):
+            return
         strip = RoundFrame(parent, radius=16, padx=12, pady=7, stretch=False)
         strip.pack(side="right")
         inner = strip.inner
@@ -974,6 +1056,105 @@ class Launcher(tk.Tk):
         for w in (strip, inner, self.acct_av, box, self.acct_name, self.acct_sub):
             w.configure(cursor="hand2")
             w.bind("<Button-1>", lambda _e: self.open_account())
+
+    def _load_banner_frames(self, path, parent):
+        frames = []
+        try:
+            with Image.open(path) as source:
+                for frame in ImageSequence.Iterator(source):
+                    artwork = frame.convert("RGBA")
+                    red, green, blue, alpha = artwork.split()
+                    lowest_channel = ImageChops.darker(ImageChops.darker(red, green), blue)
+                    white = lowest_channel.point(lambda value: 255 if value >= 225 else 0)
+                    # Remove only near-white pixels connected to the outside of the artwork.
+                    exterior = ImageOps.expand(white, border=1, fill=255)
+                    ImageDraw.floodfill(exterior, (0, 0), 128)
+                    exterior = exterior.crop((1, 1, artwork.width + 1, artwork.height + 1))
+                    artwork.putalpha(ImageChops.multiply(alpha, exterior.point(
+                        lambda value: 0 if value == 128 else 255
+                    )))
+                    artwork = artwork.resize((410, 60), getattr(Image, "Resampling", Image).LANCZOS)
+                    frames.append((ImageTk.PhotoImage(artwork, master=parent),
+                                   max(20, frame.info.get("duration", 100))))
+        except (OSError, ValueError):
+            return []
+
+        return frames
+
+    def _selected_banner_frames(self, parent):
+        selected = self._banner_path(self.v["banner_id"].get(), self.v["banner_version"].get())
+        if selected is not None and selected.is_file():
+            return self._load_banner_frames(selected, parent)
+        return []
+
+    def _reload_account_banner(self):
+        if self.account_banner is not None:
+            self.account_banner.show_frames(self._selected_banner_frames(self.account_banner))
+
+    def _build_account_banner(self, parent):
+        if Image is None:
+            return False
+        width, height = 410, 60
+        canvas = self.account_banner = self.acct_av = AvatarView(
+            parent, 27, bg=BG, origin=(12, (height - 38) // 2), transparent=True
+        )
+        canvas.configure(width=width, height=height, cursor="hand2")
+        canvas.pack(side="right")
+        canvas.create_image(0, 0, anchor="nw", tags="backdrop")
+        _pill(canvas, width, height, PANEL, BORDER, tag="default_banner")
+        banner = canvas.create_image(0, 0, anchor="nw")
+        canvas.tag_lower("default_banner", "avatar")
+        canvas.tag_lower(banner, "avatar")
+        canvas.tag_lower("backdrop")
+        canvas.create_text(60, height // 2 - 8, anchor="w", fill=TEXT,
+                           font=("Segoe UI", 10, "bold"), tags="account_name")
+        canvas.create_text(60, height // 2 + 10, anchor="w", fill=ACCENT_HI,
+                           font=("Segoe UI", 8, "bold"), tags="account_sub")
+        self._account_text(tr("acct.guest"), tr("acct.login"))
+        canvas.bind("<Button-1>", lambda _event: self.open_account())
+
+        timer = None
+        frames = []
+
+        def animate(index):
+            nonlocal timer
+            photo, delay = frames[index]
+            canvas.itemconfigure(banner, image=photo)
+            if len(frames) > 1:
+                timer = canvas.after(delay, animate, (index + 1) % len(frames))
+
+        def stop(_event=None):
+            nonlocal timer
+            if timer is not None:
+                canvas.after_cancel(timer)
+                timer = None
+
+        def show_frames(sequence):
+            nonlocal frames
+            stop()
+            frames = sequence
+            canvas.itemconfigure("default_banner", state="hidden" if frames else "normal")
+            if frames:
+                animate(0)
+            else:
+                canvas.itemconfigure(banner, image="")
+
+        canvas.show_frames = show_frames
+        canvas.bind("<Destroy>", stop, add="+")
+        self._reload_account_banner()
+        return True
+
+    def _account_text(self, name=None, subtitle=None):
+        if self.account_banner is not None:
+            if name is not None:
+                self.account_banner.itemconfigure("account_name", text=name)
+            if subtitle is not None:
+                self.account_banner.itemconfigure("account_sub", text=subtitle)
+        else:
+            if name is not None:
+                self.acct_name.configure(text=name)
+            if subtitle is not None:
+                self.acct_sub.configure(text=subtitle)
 
     def open_account(self):
         if self.dialog is not None and self.dialog.winfo_exists():
@@ -997,22 +1178,26 @@ class Launcher(tk.Tk):
             if error is None and self._balance_request is request:
                 self.set_store_balance(balance, session)
 
-        self._window_task(self.acct_sub, work, finished)
+        self._window_task(self.acct_av, work, finished)
 
     def set_store_balance(self, points, session):
         if self.backend.account and session == self.backend.session:
             self._balance_request = None
-            self.acct_sub.configure(text=f'{tr("acct.profile")}  ·  {tr("acct.store_points", points=points)}')
+            if self.store_view is not None:
+                self.store_view.set_balance(points)
+            self._account_text(subtitle=f'{tr("acct.profile")}  ·  {tr("acct.store_points", points=points)}')
 
     def _refresh_account(self):
         acc, png = self.backend.account, self.backend.avatar_png
         if acc and self.backend.session:
             self.history_nav.pack(side="left", after=self.help_nav)
+            self.store_nav.pack(side="left", after=self.history_nav)
         else:
             self.history_nav.pack_forget()
-        self.acct_name.configure(text=acc["nick"] if acc else tr("acct.guest"))
+            self.store_nav.pack_forget()
         self._balance_request = None
-        self.acct_sub.configure(text=tr("acct.profile") if acc else tr("acct.login"))
+        self._account_text(acc["nick"] if acc else tr("acct.guest"),
+                           tr("acct.profile") if acc else tr("acct.login"))
         self.load_store_balance()
         self.acct_av.set(png if acc else None, acc["nick"][:1] if acc else "?")
         self._nick_hint()
@@ -1020,9 +1205,8 @@ class Launcher(tk.Tk):
         self._set_buttons(self.backend.running)           # PREPARE so existe para o dono
 
     def _on_acct(self, op, ok, err):
-        if self.history_view is not None and (
-            not self.backend.account or self.history_view.session != self.backend.session
-        ):
+        view = self.history_view or self.store_view
+        if view is not None and (not self.backend.account or view.session != self.backend.session):
             self._close_play()
         self._refresh_account()
         if op == "restore":

@@ -36,6 +36,12 @@ def apply_style(root):
     except tk.TclError:
         pass
     st.configure(".", background=BG, foreground=TEXT, font=("Segoe UI", 10))
+    st.configure("Store.TNotebook", background=BG, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
+    st.configure("Store.TNotebook.Tab", background=PANEL_2, foreground=TEXT, bordercolor=BORDER,
+                 lightcolor=BORDER, darkcolor=BORDER, padding=(14, 7), font=("Segoe UI", 9, "bold"))
+    st.map("Store.TNotebook.Tab",
+           background=[("selected", ACCENT), ("active", BORDER)],
+           foreground=[("selected", ON_ACCENT)])
     st.configure("TEntry", fieldbackground=PANEL_2, foreground=TEXT, insertcolor=TEXT, bordercolor=BORDER,
                  lightcolor=BORDER, darkcolor=BORDER, padding=6)
     st.configure("TSpinbox", fieldbackground=PANEL_2, background=PANEL_2, foreground=TEXT,
@@ -467,14 +473,17 @@ def _circle_photo(png, size, bg, ring=AVATAR_RING):
     mask = Image.new("L", (inner, inner), 0)
     ImageDraw.Draw(mask).ellipse((0, 0, inner - 1, inner - 1), fill=255)
     base.paste(img, (rw, rw), mask)
-    return ImageTk.PhotoImage(base.resize((size, size), _RES).convert("RGB"))
+    resized = base.resize((size, size), _RES)
+    return ImageTk.PhotoImage(resized.convert("RGB") if isinstance(bg, str) else resized)
 
 
 class AvatarView(tk.Canvas):
     """Avatar redondo. O tamanho pedido e multiplicado por AVATAR_SCALE (mais nitido e maior que antes).
     set(png, letra): foto circular (Pillow) ou inicial num circulo laranja."""
 
-    def __init__(self, parent, size, bg=None):
+    def __init__(self, parent, size, bg=None, *, origin=(0, 0), transparent=False):
+        self._origin = origin
+        self._transparent = transparent
         self.size = max(24, int(round(size * AVATAR_SCALE)))
         self._bg = bg or _parent_bg(parent)
         self._photo = None
@@ -482,14 +491,14 @@ class AvatarView(tk.Canvas):
         self.set(None, "?")
 
     def set(self, png, letter="?"):
-        self.delete("all")
+        self.delete("avatar")
         _reset_aa(self)
         self._photo = None
         s = self.size
         if png:
             try:
                 if Image is not None:
-                    self._photo = _circle_photo(png, s, self._bg)
+                    self._photo = _circle_photo(png, s, (0, 0, 0, 0) if self._transparent else self._bg)
                 else:                                          # sem Pillow: quadrado, escala por inteiros
                     img = tk.PhotoImage(data=base64.b64encode(png))
                     w = img.width()
@@ -498,20 +507,21 @@ class AvatarView(tk.Canvas):
             except Exception:                                  # noqa: BLE001
                 self._photo = None
         if self._photo:
-            self.create_image(s / 2, s / 2, image=self._photo)
+            self.create_image(s / 2, s / 2, image=self._photo, tags="avatar")
             if Image is None:                                  # sem Pillow: "recorta" os cantos com um anel grosso
                 th = s * 0.30
                 R = s / 2 + th / 2
                 c = s / 2
-                self.create_oval(c - R, c - R, c + R, c + R, outline=self._bg, width=th)
-                self.create_oval(1, 1, s - 2, s - 2, outline=ACCENT, width=max(1, AVATAR_RING))
+                self.create_oval(c - R, c - R, c + R, c + R, outline=self._bg, width=th, tags="avatar")
+                self.create_oval(1, 1, s - 2, s - 2, outline=ACCENT, width=max(1, AVATAR_RING), tags="avatar")
         else:
             if _AA:
-                _pill(self, s, s, ACCENT, ACCENT_HI)
+                _pill(self, s, s, ACCENT, ACCENT_HI, tag="avatar")
             else:
-                self.create_oval(0, 0, s - 1, s - 1, fill=ACCENT, outline=ACCENT_HI, width=max(1, AVATAR_RING))
-            self.create_text(s / 2, s / 2, text=(letter or "?")[:1].upper(), fill=ON_ACCENT,
+                self.create_oval(0, 0, s - 1, s - 1, fill=ACCENT, outline=ACCENT_HI, width=max(1, AVATAR_RING), tags="avatar")
+            self.create_text(s / 2, s / 2, text=(letter or "?")[:1].upper(), fill=ON_ACCENT, tags="avatar",
                              font=("Segoe UI", max(8, int(s * 0.42)), "bold"))
+        self.move("avatar", *self._origin)
 
 
 # ======================================================================================================================

@@ -154,25 +154,12 @@ class ProfileDialog(_Dialog):
                  justify="left").pack(anchor="w", pady=(4, 0))
         self.msg.pack(fill="x", pady=(10, 0))
         self.preferences()
-        self.stores = {}
-        row = tk.Frame(self.body, bg=PANEL)
-        row.pack(fill="x", pady=(8, 0))
-        self.button(row, tr("store.title"), lambda: self.open_store("backgrounds")).pack(side="left", fill="x", expand=True)
-        self.button(row, tr("store.characters"), lambda: self.open_store("characters")).pack(
-            side="left", fill="x", expand=True, padx=(6, 0))
         self.button(self.body, tr("pf.signout"), self.logout, "Danger.TButton").pack(fill="x", pady=(10, 0))
         self.present()
 
     def logout(self):
         self.busy(True)
         self.app.backend.acct_logout()
-
-    def open_store(self, category):
-        store = self.stores.get(category)
-        if store is not None and store.winfo_exists():
-            store.lift()
-            return
-        self.stores[category] = ProfileStore(self, category)
 
     def on_result(self, op, ok, err):
         if not self.app.backend.account:                 # saiu ou a sessao expirou
@@ -208,9 +195,9 @@ class FightHistory(tk.Frame):
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
         for column in range(2):
             self.cards.columnconfigure(column, weight=1, uniform="fights")
-        self.bind("<MouseWheel>", self.scroll_cards)
-        self.bind("<Button-4>", self.scroll_cards)
-        self.bind("<Button-5>", self.scroll_cards)
+        self.canvas.bind("<MouseWheel>", self.scroll_cards)
+        self.canvas.bind("<Button-4>", self.scroll_cards)
+        self.canvas.bind("<Button-5>", self.scroll_cards)
 
         actions = tk.Frame(self, bg=PANEL)
         actions.pack(fill="x", pady=(8, 0))
@@ -317,17 +304,41 @@ class FightHistory(tk.Frame):
             line(tr("history.score", **fight["score"]), DIM)
 
 
-class ProfileStore(tk.Toplevel):
-    def __init__(self, profile, category):
-        super().__init__(profile, bg=PANEL, padx=16, pady=14)
-        self.app = profile.app
-        self.session = self.app.backend.session
+class StoreView(ttk.Notebook):
+    def __init__(self, parent, app):
+        super().__init__(parent, style="Store.TNotebook")
+        self.session = app.backend.session
+        categories = (("backgrounds", "store.title"), ("characters", "store.characters"),
+                      ("banners", "store.banners"))
+        self.panels = {}
+        for category, label in categories:
+            tab = tk.Frame(self, bg=PANEL)
+            self.add(tab, text=tr(label))
+            self.panels[str(tab)] = (tab, category)
+        self.bind("<<NotebookTabChanged>>", lambda _event: self.show_category(app))
+        self.show_category(app)
+
+    def show_category(self, app):
+        tab, category = self.panels[self.select()]
+        if not tab.winfo_children():
+            ProfileStore(tab, app, category).pack(fill="both", expand=True)
+
+    def set_balance(self, balance):
+        for tab, _category in self.panels.values():
+            for panel in tab.winfo_children():
+                panel.set_balance(balance)
+
+
+class ProfileStore(tk.Frame):
+    def __init__(self, parent, app, category):
+        super().__init__(parent, bg=PANEL, padx=16, pady=14)
+        self.app = app
+        self.session = app.backend.session
         self.category = category
         self.characters = category == "characters"
-        self.title(tr("store.characters" if self.characters else "store.title"))
-        self.minsize(620, 360)
-        self.geometry("650x520")
-        self.transient(profile)
+        self.banners = category == "banners"
+        self.selection_key = {"characters": "character_id", "backgrounds": "background_id",
+                              "banners": "banner_id"}[category]
         self.items, self.balance = [], 0
         self.cards = {}
         self.pending_previews = {}
@@ -335,8 +346,8 @@ class ProfileStore(tk.Toplevel):
         self.preview_job = None
         self.balance_label = tk.Label(self, bg=PANEL, fg=TEXT, anchor="w")
         self.balance_label.pack(fill="x")
-        self.collection_filter = tk.StringVar(self, value="all")
-        Segmented(self, [(key, tr(f"store.filter_{key}")) for key in ("all", "owned", "shop")],
+        self.collection_filter = tk.StringVar(self, value="owned")
+        Segmented(self, [(key, tr(f"store.filter_{key}")) for key in ("owned", "shop")],
                   self.collection_filter, command=self.filter_items).pack(anchor="w", pady=(8, 0))
         search_row = tk.Frame(self, bg=PANEL)
         search_row.pack(fill="x", pady=(8, 0))
@@ -361,9 +372,9 @@ class ProfileStore(tk.Toplevel):
         grid_window = self.canvas.create_window(0, 0, window=self.grid_frame, anchor="nw")
         self.grid_frame.bind("<Configure>", lambda _event: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda event: self.canvas.itemconfigure(grid_window, width=event.width))
-        self.bind("<MouseWheel>", self.scroll_cards)
-        self.bind("<Button-4>", self.scroll_cards)
-        self.bind("<Button-5>", self.scroll_cards)
+        self.canvas.bind("<MouseWheel>", self.scroll_cards)
+        self.canvas.bind("<Button-4>", self.scroll_cards)
+        self.canvas.bind("<Button-5>", self.scroll_cards)
         self.search.trace_add("write", lambda *_: self.filter_items())
 
         self.status = tk.Label(self, bg=PANEL, fg=DIM, anchor="w", justify="left", wraplength=550)
@@ -372,7 +383,7 @@ class ProfileStore(tk.Toplevel):
         actions.pack(fill="x", pady=(8, 0))
         self.refresh = PillButton(actions, text=tr("store.refresh"), command=self.load)
         self.refresh.pack(side="left")
-        PillButton(actions, text=tr("store.default_character" if self.characters else "store.default"),
+        PillButton(actions, text=tr("store.default_banner" if self.banners else "store.default_character" if self.characters else "store.default"),
                    command=self.use_default).pack(side="left", padx=6)
         self.load()
 
@@ -389,6 +400,8 @@ class ProfileStore(tk.Toplevel):
     def use_default(self):
         if self.characters:
             self.app.select_character()
+        elif self.banners:
+            self.app.select_banner()
         else:
             self.app.select_background("")
         self.update_labels()
@@ -402,9 +415,13 @@ class ProfileStore(tk.Toplevel):
         for _label, button in self.cards.values():
             button.configure(state="disabled" if on else "normal")
 
+    def set_balance(self, balance):
+        self.balance = balance
+        self.balance_label.configure(text=tr("store.balance", points=balance))
+
     def update_labels(self):
-        self.balance_label.configure(text=tr("store.balance", points=self.balance))
-        selected = self.app.v["character_id" if self.characters else "background_id"].get()
+        self.set_balance(self.balance)
+        selected = self.app.v[self.selection_key].get()
         for item in self.items:
             label, button = self.cards[item["id"]]
             locked = item["price"] and not item["owned"]
@@ -428,7 +445,7 @@ class ProfileStore(tk.Toplevel):
         for item in self.items:
             card = tk.Frame(self.grid_frame, bg=BG, padx=10, pady=10, highlightbackground=BORDER,
                             highlightthickness=1)
-            image_box = tk.Frame(card, width=240, height=135, bg=BG)
+            image_box = tk.Frame(card, width=320 if self.banners else 240, height=76 if self.banners else 135, bg=BG)
             image_box.pack(fill="x")
             image_box.pack_propagate(False)
             preview = tk.Label(image_box, text=tr("store.preview_loading"), bg=BG, fg=DIM)
@@ -467,6 +484,8 @@ class ProfileStore(tk.Toplevel):
 
     def load_preview(self, item, preview):
         def work():
+            if self.banners:
+                return self.app.store_banner_preview(item, self.session)
             return self.app.store_thumbnail(item, self.session, self.category)
 
         def finished(image, error):
@@ -474,6 +493,8 @@ class ProfileStore(tk.Toplevel):
             if preview.winfo_exists():
                 if error is not None:
                     preview.configure(text=tr("store.preview_unavailable"))
+                elif self.banners:
+                    self.animate_banner_preview(item["id"], preview, image)
                 else:
                     from PIL import ImageTk
                     preview.image = ImageTk.PhotoImage(image, master=self)
@@ -481,6 +502,33 @@ class ProfileStore(tk.Toplevel):
             self.schedule_previews()
 
         self.app._window_task(self, work, finished)
+
+    def animate_banner_preview(self, item_id, preview, frames):
+        from PIL import ImageTk
+
+        card = self.cards[item_id][0].master
+        timer = None
+
+        def play(index):
+            nonlocal timer
+            top = self.canvas.canvasy(0)
+            y = card.winfo_y()
+            if index and (not card.winfo_ismapped() or y >= top + self.canvas.winfo_height()
+                          or y + card.winfo_height() <= top):
+                timer = preview.after(250, play, index)
+                return
+            artwork, delay = frames[index % len(frames)]
+            preview.image = ImageTk.PhotoImage(artwork, master=preview)
+            preview.configure(text="", image=preview.image)
+            if len(frames) > 1:
+                timer = preview.after(delay, play, index + 1)
+
+        def stop(_event):
+            if timer is not None:
+                preview.after_cancel(timer)
+
+        preview.bind("<Destroy>", stop, add="+")
+        play(0)
 
     @staticmethod
     def search_text(value):
@@ -494,7 +542,7 @@ class ProfileStore(tk.Toplevel):
         for item in sorted(self.items, key=lambda item: not item["owned"]):
             label, _button = self.cards[item["id"]]
             card = label.master
-            matches_category = category == "all" or item["owned"] == (category == "owned")
+            matches_category = item["owned"] == (category == "owned")
             if matches_category and query in self.search_text(item["name"]):
                 card.grid(row=visible // 2, column=visible % 2, sticky="nsew", padx=(0, 8), pady=(0, 8))
                 visible += 1
@@ -516,7 +564,7 @@ class ProfileStore(tk.Toplevel):
                 self.items, self.balance = data["items"], data["balance"]
                 self.app.set_store_balance(self.balance, self.session)
                 self.render_items()
-            empty = tr("store.empty_characters" if self.characters else "store.empty")
+            empty = tr("store.empty_banners" if self.banners else "store.empty_characters" if self.characters else "store.empty")
             self.status.configure(text=error if error is not None else "" if self.items else empty)
             self.working(False)
 
@@ -525,13 +573,11 @@ class ProfileStore(tk.Toplevel):
     def select(self, item):
         locked = bool(item["price"] and not item["owned"])
         if locked:
-            if item["price"] > self.balance:
-                return messagebox.showinfo(self.title(), tr("store.insufficient"), parent=self)
-            if not messagebox.askyesno(self.title(), tr("store.confirm", name=item["name"],
+            if not messagebox.askyesno(tr("store.nav"), tr("store.confirm", name=item["name"],
                                                             points=item["price"]), parent=self):
                 return
         self.working(True)
-        self.status.configure(text=tr("store.preparing_character" if self.characters else "store.preparing"))
+        self.status.configure(text=tr("store.preparing_banner" if self.banners else "store.preparing_character" if self.characters else "store.preparing"))
 
         def work():
             balance = None
@@ -545,7 +591,8 @@ class ProfileStore(tk.Toplevel):
                         return None, tr("store.price_changed")
                     raise
             try:
-                download = self.app.download_character if self.characters else self.app.download_background
+                download = {"characters": self.app.download_character, "banners": self.app.download_banner,
+                            "backgrounds": self.app.download_background}[self.category]
                 download(item, self.session)
             except Exception as error:
                 return balance, str(error)
@@ -561,9 +608,11 @@ class ProfileStore(tk.Toplevel):
             if error is None and self.app.backend.session == self.session:
                 if self.characters:
                     self.app.select_character(item)
+                elif self.banners:
+                    self.app.select_banner(item)
                 else:
                     self.app.select_background(item["id"])
-                self.status.configure(text=tr("store.applied_character" if self.characters else "store.applied"))
+                self.status.configure(text=tr("store.applied_banner" if self.banners else "store.applied_character" if self.characters else "store.applied"))
             else:
                 self.status.configure(text=error or tr("store.session_changed"))
             self.update_labels()
