@@ -152,13 +152,17 @@ class MobileApp(App):
         self.field(self.connection, 'pine_slot', 'Puerto PINE', '28011', numeric=True)
         self.button(self.connection, 'Probar PINE (solo lectura)', self.test_pine)
         self.label_in(self.connection, 'Estado compartido para ARMSX2', 17, 42)
-        self.export_game = Spinner(text=self.prefs.get('game', 'un6'), values=('un5', 'un6'),
+        self.export_game = Spinner(text=self.prefs.get('game', 'un6'), values=('un5', 'un6', 'acc2'),
                                    size_hint_y=None, height=dp(48))
         self.connection.add_widget(self.export_game)
         self.button(self.connection, 'Descargar estado en Descargas', self.export_state)
         self.label_in(self.connection, 'Se guarda en Descargas/NarutoNetplay. '
                       'Debes pasarlo a ARMSX2 por tu cuenta.', 14, 80)
         self.label_in(self.connection, 'Para ZeroTier, instala el estado original de UN6 en el slot 1 de ARMSX2.', 14, 78)
+        self.label_in(self.connection, 'ACC2 PC ↔ Android: instala accel2-lockstep-test.p2s en el slot 1 visible de ARMSX2.', 14, 78)
+        self.acc2_mark_button = self.button(self.connection, 'Marcar desincronización de ACC2', self.mark_accel2_desync)
+        self.acc2_log_button = self.button(self.connection, 'Copiar registro de ACC2', self.copy_accel2_log)
+        self.acc2_mark_button.disabled = self.acc2_log_button.disabled = True
         self.label_in(self.connection, 'ZeroTier')
         self.field(self.connection, 'zt_address', 'Tu IPv4 de ZeroTier', '')
         self.button(self.connection, 'Guardar configuración', self.save_connection)
@@ -180,6 +184,8 @@ class MobileApp(App):
         host.add_widget(self.game)
         self.host_transport = self.transport_spinner(self.prefs.get('transport'))
         host.add_widget(self.host_transport)
+        self.host_transport.bind(text=lambda spinner, _value: self.update_accel2_choice(self.game, spinner))
+        self.update_accel2_choice(self.game, self.host_transport)
         row = BoxLayout(size_hint_y=None, height=dp(42))
         row.add_widget(self.label('Control flotante movible', 42, 14))
         self.overlay = Switch(active=bool(self.prefs.get('overlay', True)), size_hint_x=0.3)
@@ -265,7 +271,8 @@ class MobileApp(App):
         self.koth_category = self.event_categories(koth, 'casual', self.render_koth_events)
         self.koth_events = []
         saved_koth_game = self.prefs.get('koth_game')
-        self.koth_default_game = saved_koth_game if saved_koth_game in ('un5', 'un6') else self.game.text
+        self.koth_default_game = (saved_koth_game if saved_koth_game in ('un5', 'un6')
+                                  else self.game.text if self.game.text in ('un5', 'un6') else 'un6')
         self.button(koth, 'Actualizar eventos', self.list_events)
         self.koth_create = self.button(koth, 'Crear evento casual', self.create_casual)
         self.koth_owner_scope = None
@@ -905,6 +912,12 @@ class MobileApp(App):
     def transport_mode(spinner):
         return 'direct' if spinner.text == spinner.values[1] else 'server'
 
+    def update_accel2_choice(self, game_picker, transport_picker):
+        games = ('un5', 'un6', 'acc2') if self.transport_mode(transport_picker) == 'direct' else ('un5', 'un6')
+        game_picker.values = games
+        if game_picker.text not in games:
+            game_picker.text = 'un6'
+
     def change_language(self, _, text):
         from appdata import write_json
         self.language = set_language(next(code for code, label in LANGUAGES.items() if label == text))
@@ -1117,9 +1130,12 @@ class MobileApp(App):
         if platform != 'android':
             self.say('Guardar en Descargas está disponible en Android 10 o posterior.')
             return
-        from downloads import download_state
+        from downloads import download_accel2_state, download_state
         self.say('Descargando y verificando estado {game}…', game=game.upper())
-        self.run_job(lambda: download_state(self.user_data_dir, game), self.say)
+        if game == 'acc2':
+            self.run_job(lambda: download_accel2_state(self.user_data_dir), self.say)
+        else:
+            self.run_job(lambda: download_state(self.user_data_dir, game), self.say)
 
     def export_koth_state(self):
         event = self.koth_choices.get(self.koth_selected_id)
@@ -1683,15 +1699,43 @@ class MobileApp(App):
         self.tournament_status.text = (message if state.get('tournament') else None) or tr('Sin conexión.')
         self.koth_status.text = (message if state.get('role') == 'koth' else None) or tr('KOTH desconectado.')
         self.refresh_pvp_restart(state)
+        self.acc2_log_button.disabled = self.accel2_log_file() is None
+        self.acc2_mark_button.disabled = self.acc2_log_button.disabled or state.get('game') != 'acc2' or state.get('phase') != 'playing'
         role = state.get('role')
         self.pvp_watch_status.text = (message if role == 'watch' else None) or tr('Sin conexión.')
         invite = spectator.invitation_path(Path(self.user_data_dir) / 'host.stop')
         self.pvp_copy_button.disabled = role != 'host' or not invite.is_file()
         if state.get('phase') in ('starting', 'preparing', 'waiting', 'playing', 'stopping'):
             updated = state.get('time')
-            if isinstance(updated, (int, float)) and time.time() - updated > 12:
+            if (isinstance(updated, (int, float)) and time.time() - updated > 12
+                    and (state.get('game') != 'acc2' or not self.host_service_running())):
                 self.host_status.text += '\n' + tr('Sin actualización reciente: revisa batería y bloqueo de pantalla.')
                 self.client_status.text = self.host_status.text
+
+    def accel2_log_file(self):
+        root = Path(self.user_data_dir)
+        name = load_preferences(root / 'acc2-log.json').get('name')
+        if not isinstance(name, str) or not name.startswith('acc2-') or Path(name).name != name:
+            return None
+        path = root / 'logs' / 'acc2' / name
+        return path if path.is_file() else None
+
+    def mark_accel2_desync(self):
+        if not self.acc2_mark_button.disabled:
+            (Path(self.user_data_dir) / 'acc2.mark').touch()
+            self.say('Marca de desincronización de ACC2 solicitada.')
+
+    def copy_accel2_log(self):
+        from kivy.core.clipboard import Clipboard
+
+        path = self.accel2_log_file()
+        if path is not None:
+            try:
+                Clipboard.copy(path.read_text(encoding='utf-8'))
+            except OSError as error:
+                self.say(str(error))
+            else:
+                self.say('Registro de ACC2 copiado.')
 
     def refresh_pvp_restart(self, state):
         stop = Path(self.user_data_dir) / 'host.stop'
@@ -1817,7 +1861,8 @@ class MobileApp(App):
         if platform != 'android':
             self.say('El servicio host se inicia desde la APK Android.')
             return
-        if self.overlay.active:
+        game = self.game.text if role == 'host' else self.client_game.text
+        if self.overlay.active and game != 'acc2':
             from jnius import autoclass
             activity = autoclass('org.kivy.android.PythonActivity').mActivity
             Settings = autoclass('android.provider.Settings')
@@ -1840,7 +1885,8 @@ class MobileApp(App):
             transport = self.transport_mode(selector)
             if address and transport == 'direct':
                 address = validate_address(address)
-            game = self.game.text if role == 'host' else self.client_game.text
+            if game == 'acc2' and (transport != 'direct' or not address):
+                raise ValueError(tr('Configura tu IPv4 de ZeroTier en Ajustes para usar ACC2.'))
             host_ip = resolve_zerotier_host(room_ip or self.host_ip.text, address) if role == 'guest' and transport == 'direct' else ''
             room_id = self.selected_room_id if role == 'guest' and transport == 'server' else ''
             if role == 'guest' and transport == 'server':
@@ -1855,9 +1901,13 @@ class MobileApp(App):
         config = {'directory': self.user_data_dir, 'game': game, 'pine_slot': slot,
                   'address': address, 'transport': transport, 'role': role, 'host_ip': host_ip, 'room_id': room_id,
                   'nick': (self.account.account or {}).get('nick') or (('Android P1' if role == 'host' else 'Android P2') if transport == 'server' else ('Player1' if role == 'host' else 'Player2')),
-                  'spectators': self.pvp_spectator_switch.active,
-                  'overlay': self.overlay.active, 'announce_zerotier': role == 'host' and transport == 'direct' and bool(address),
+                  'spectators': self.pvp_spectator_switch.active and game != 'acc2',
+                  'overlay': self.overlay.active and game != 'acc2', 'announce_zerotier': role == 'host' and transport == 'direct' and bool(address),
                   'stop_file': str(Path(self.user_data_dir) / 'host.stop')}
+        if game == 'acc2':
+            self.launch_mobile_service(config)
+            return
+
         def prepare():
             if role == 'guest' and transport == 'direct':
                 tag = zerotier_guest_state(game, host_ip, room_tag)
@@ -1887,8 +1937,10 @@ class MobileApp(App):
         request_permissions(['android.permission.POST_NOTIFICATIONS'])
         Path(config['stop_file']).unlink(missing_ok=True)
         (Path(self.user_data_dir) / 'host-room.json').unlink(missing_ok=True)
+        if config.get('game') == 'acc2':
+            (Path(self.user_data_dir) / 'acc2-log.json').unlink(missing_ok=True)
         write_json(Path(self.user_data_dir) / 'host-status.json',
-                   {'phase': 'starting', 'role': config['role'], 'tournament': bool(config.get('fixture')),
+                   {'phase': 'starting', 'role': config['role'], 'game': config.get('game'), 'tournament': bool(config.get('fixture')),
                     'message': tr('Servicio iniciando…'), 'pine_slot': config['pine_slot'],
                     'time': time.time()}, private=True)
         config = dict(config, language=self.language)
@@ -2036,6 +2088,8 @@ class MobileApp(App):
             return
         from downloads import download_state
         from host import zerotier_guest_state
+        if room is None and self.client_game.text == 'acc2':
+            return self.export_match_state('acc2')
         try:
             game = room['game'] if room else self.client_game.text
             host = room['ip'] if room else resolve_zerotier_host(self.host_ip.text, self.inputs['zt_address'].text)
@@ -2058,6 +2112,7 @@ class MobileApp(App):
     def on_transport_change(self, spinner, _):
         if self.changing_language:
             return
+        self.update_accel2_choice(self.client_game, spinner)
         self.transport_container.clear_widgets()
 
         if self.transport_mode(spinner) == 'direct':

@@ -4,7 +4,8 @@ import shutil
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SHARED = ('pine.py', 'appdata.py', 'discord_auth.py', 'koth_client.py', 'hill.py', 'spectator.py',
+SHARED = ('accel2_lockstep.py', 'build_accel2_sync_state.py', 'check_accel2_pad_probe.py',
+          'patch_accel2_pad_probe.py', 'pine.py', 'appdata.py', 'discord_auth.py', 'koth_client.py', 'hill.py', 'spectator.py',
           'updater.py', 'release_info.py', 'core_link.py', 'node.py', 'wire.py', 'pvp_restart.py', 'netplay.py', 'scoreboard.py', 'chars_un6.json', 'netlink.py', 'statesync.py', 'rooms.py', 'zerotier_networks.py')
 APPEARANCE = ('naruto_mascot.png', 'characters/sasuke.png', 'characters/kakashi.png',
               'background/characters/naruto.jpg', 'background/characters/sasuke.jpg',

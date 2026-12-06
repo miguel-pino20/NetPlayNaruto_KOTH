@@ -77,7 +77,7 @@ def main():
             message = tr('Sala UN5: {room}', room=room_id) + '\n' + str(message)
         write_json(status_path, {'phase': state, 'message': str(message)[-1800:],
                                  'room_id': room_id, 'transport': config.get('transport', 'direct'),
-                                 'role': config.get('role', 'host'),
+                                 'role': config.get('role', 'host'), 'game': config.get('game'),
                                  'tournament': bool(config.get('fixture')),
                                  'time': time.time(), 'pid': os.getpid(),
                                  'pine_slot': config['pine_slot']}, private=True)

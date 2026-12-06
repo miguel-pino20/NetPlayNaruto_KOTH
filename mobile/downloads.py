@@ -1,6 +1,7 @@
 """Explicit export to shared Downloads. Does not alter the emulator."""
 import hashlib
 import os
+from pathlib import Path
 
 if __package__:
     from .mobile_locale import tr
@@ -105,3 +106,12 @@ def download_state(directory, game, *, expected_state_tag=None):
     message = tr('Estado guardado: {path}') if changed else tr('Estado existente verificado: {path}')
     instructions = tr('Instálalo en el slot {slot} de ARMSX2.', slot=1)
     return tr(message, path=folder + '/' + name) + '\n' + instructions + ' ' + tr('La descarga no modifica el emulador.')
+
+
+def download_accel2_state(directory):
+    from check_accel2_pad_probe import STATE_NAME, download_probe_state
+
+    state = download_probe_state(Path(directory) / 'accel2')
+    folder, changed = publish_state(state, STATE_NAME)
+    message = 'Estado guardado: {path}' if changed else 'Estado existente verificado: {path}'
+    return tr(message, path=f'{folder}/{STATE_NAME}') + '\n' + tr('Instálalo en el slot {slot} de ARMSX2.', slot=1)

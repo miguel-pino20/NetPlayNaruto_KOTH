@@ -140,9 +140,9 @@ def check(pine, release):
 
 
 def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=None, *,
-                 log_dir=None, on_log=None, mark_requested=None):
+                 log_dir=None, on_log=None, mark_requested=None, pine_transport=None):
     """Release a held probe only after the other PC confirms its own held probe."""
-    pine = Pine(slot=slot, timeout=3)
+    pine = Pine(slot=slot, timeout=3, transport=pine_transport)
     try:
         pine.connect()
         if not validate_probe(pine):

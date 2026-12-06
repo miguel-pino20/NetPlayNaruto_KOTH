@@ -210,8 +210,114 @@ def wait_for_match(config, report):
     raise RuntimeError(tr('No se pudo preparar NetPad en 90 s. {detail}', detail=last))
 
 
+class FileSignal:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def is_set(self):
+        return self.path.exists()
+
+    def clear(self):
+        self.path.unlink(missing_ok=True)
+
+
+def wait_for_accel2(config, cancelled, report):
+    from check_accel2_pad_probe import validate_game, validate_probe
+    from pine import Pine, PineError
+
+    deadline = time.monotonic() + 90
+    load_requested = controllers_ready = False
+    last_error = ''
+    next_report = 0
+    while time.monotonic() < deadline and not cancelled.is_set():
+        pine = Pine(int(config['pine_slot']), timeout=2, transport='tcp')
+        try:
+            pine.connect()
+            validate_game(pine)
+            if not controllers_ready:
+                ensure_controllers(pine)
+                controllers_ready = True
+            if not load_requested:
+                pine.load_state(0)  # Slot 1 visible en ARMSX2.
+                load_requested = True
+                time.sleep(1.5)
+            if validate_probe(pine):
+                return
+            last_error = tr('Vuelve a cargar el estado de prueba para activar la espera.')
+        except (PineError, OSError, ValueError) as error:
+            last_error = str(error)
+        finally:
+            pine.close()
+        if time.monotonic() >= next_report:
+            report('preparing', tr('Vuelve a ARMSX2 y pulsa Reanudar.') + ' ' + last_error)
+            next_report = time.monotonic() + 3
+        time.sleep(.5)
+    if cancelled.is_set():
+        raise InterruptedError(tr('Creación cancelada.'))
+    raise RuntimeError(tr('Instala el estado de ACC2 en el slot 1 de ARMSX2. {detail}', detail=last_error))
+
+
+def run_accel2(config, report):
+    from appdata import write_json
+    from build_accel2_sync_state import HOLD, MODE
+    from check_accel2_pad_probe import PROBE_PORT, connect_peer, validate_probe
+    from pine import Pine, PineError
+
+    role = config.get('role')
+    if config.get('transport') != 'direct' or role not in ('host', 'guest'):
+        raise ValueError(tr('ACC2 solo está disponible para pruebas directas por ZeroTier.'))
+    address = validate_address(config['address'])
+    peer = validate_address(config['host_ip']) if role == 'guest' else None
+    if peer == address:
+        raise ValueError(tr('Introduce la IPv4 asignada por ZeroTier.'))
+    root = Path(config['directory'])
+    cancelled = FileSignal(config['stop_file'])
+    mark_requested = FileSignal(root / 'acc2.mark')
+    mark_requested.clear()
+    delay = None
+
+    def connected(frames):
+        nonlocal delay
+        delay = frames
+        waiting(False)
+
+    def waiting(is_waiting):
+        message = tr('ACC2 conectado. Tu mando principal controla a {player}. Retardo: {delay} cuadros.',
+                     player='P1' if role == 'host' else 'P2', delay=delay)
+        if is_waiting:
+            message += '\n' + tr('Esperando al otro emulador…')
+        report('playing', message)
+
+    try:
+        wait_for_accel2(config, cancelled, report)
+        report('waiting', tr('ACC2 ZeroTier · {address}:{port}. Mantén ARMSX2 visible y reanudado.',
+                            address=peer or address, port=PROBE_PORT))
+        connect_peer(address, peer, int(config['pine_slot']), cancelled, connected, waiting,
+                     log_dir=root / 'logs' / 'acc2',
+                     on_log=lambda path: write_json(root / 'acc2-log.json', {'name': path.name}, private=True),
+                     mark_requested=mark_requested, pine_transport='tcp')
+        return 0
+    finally:
+        if cancelled.is_set():
+            report('stopping', tr('Liberando controles. Mantén ARMSX2 visible…'))
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                pine = Pine(int(config['pine_slot']), timeout=2, transport='tcp')
+                try:
+                    pine.connect()
+                    validate_probe(pine)
+                    pine.batch([('w', MODE, 0, 4), ('w', HOLD, 0, 4)])
+                    break
+                except (OSError, PineError):
+                    time.sleep(.5)
+                finally:
+                    pine.close()
+
+
 def run_host(config, report):
     """Runs in its own Android service process; never in the Kivy activity."""
+    if config['game'] == 'acc2':
+        return run_accel2(config, report)
     import netplay
     argv = session_arguments(config)
     state, symbols = paths(config['directory'], config['game'])
