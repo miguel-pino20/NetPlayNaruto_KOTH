@@ -2452,25 +2452,55 @@ class Launcher(tk.Tk):
         delay = None
         waiting = False
         finished_playing = threading.Event()
+        mark_requested = threading.Event()
+        log_path = None
         dialog.bind("<Destroy>", lambda _event: cancelled.set(), add="+")
         status = tk.Label(dialog, bg=PANEL, fg=TEXT, wraplength=420, justify="left",
                           text=tr("acc2.install"))
         status.pack(anchor="w", pady=(0, 12))
-        PillButton(dialog, text=tr("nav.close_view"), command=dialog.destroy).pack(anchor="e")
+        diagnostics = tk.Label(dialog, bg=PANEL, fg=MUTED, wraplength=420, justify="left")
+        actions = tk.Frame(dialog, bg=PANEL)
+        actions.pack(fill="x")
+        mark_button = PillButton(actions, text=tr("acc2.mark"), command=lambda: mark_desync(), state="disabled")
+        mark_button.pack(side="left")
+        copy_button = PillButton(actions, text=tr("acc2.copy_log"), command=lambda: copy_log(), state="disabled")
+        copy_button.pack(side="left", padx=6)
+        PillButton(actions, text=tr("nav.close_view"), command=dialog.destroy).pack(side="right")
         dialog.grab_set()
+
+        def mark_desync():
+            mark_requested.set()
+            diagnostics.configure(text=tr("acc2.marked"))
+            diagnostics.pack(anchor="w", pady=(8, 0))
+
+        def copy_log():
+            if log_path is None:
+                return
+            try:
+                contents = log_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as error:
+                return messagebox.showerror(tr("menu.logs"), str(error), parent=dialog)
+            self.clipboard_clear()
+            self.clipboard_append(contents)
+            diagnostics.configure(text=tr("acc2.log_copied"))
+            diagnostics.pack(anchor="w", pady=(8, 0))
 
         def finished(_result, error):
             finished_playing.set()
+            update_status()
+            mark_button.configure(state="disabled")
             status.configure(text=f"{error}\n{tr('acc2.restart')}" if error else tr("acc2.ended"))
 
         def connect():
             connect_peer(address, host_ip, int(cfg["pine_slot"]), cancelled,
                          lambda value: events.put(("delay", value)),
-                         lambda value: events.put(("waiting", value)))
+                         lambda value: events.put(("waiting", value)),
+                         log_dir=core.DATA_DIR / "logs" / "acc2",
+                         on_log=lambda path: events.put(("log", path)), mark_requested=mark_requested)
 
         def update_status():
-            nonlocal delay, waiting
-            if cancelled.is_set() or finished_playing.is_set():
+            nonlocal delay, waiting, log_path
+            if cancelled.is_set():
                 return
             changed = False
             while True:
@@ -2480,13 +2510,18 @@ class Launcher(tk.Tk):
                     break
                 if key == "delay":
                     delay = value
-                else:
+                elif key == "waiting":
                     waiting = value
+                else:
+                    log_path = value
+                    copy_button.configure(state="normal")
                 changed = True
             if changed and delay is not None:
+                mark_button.configure(state="normal")
                 text = tr("acc2.sync", player="P1" if role == "host" else "P2", delay=delay)
                 status.configure(text=f"{text}\n{tr('acc2.wait_inputs')}" if waiting else text)
-            self.after(100, update_status)
+            if not finished_playing.is_set():
+                self.after(100, update_status)
 
         def installed(_result, error):
             if error is not None:

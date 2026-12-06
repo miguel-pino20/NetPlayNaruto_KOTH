@@ -386,4 +386,6 @@ La rama `accel2/zerotier-probe` sincroniza los mandos de **SLPS-25837**, CRC **7
 2. En el anfitrión, pulsa **Probar ACC2 por ZeroTier**. En el invitado, usa **Conectar por IP** con la IP ZeroTier del anfitrión. La prueba usa TCP 47408.
 3. El launcher instala el mismo estado en una ranura de PCSX2 y espera al otro PC. Una vez conectados, el mando principal del anfitrión controla P1 y el mando principal del invitado controla P2. Ambos PCs acuerdan un retardo de 10 a 24 cuadros según la latencia y su variación al conectar. El launcher muestra el valor acordado. Si un emulador se adelanta, la partida espera a que el otro alcance los cuadros pendientes. Una desconexión detiene la prueba y requiere iniciarla de nuevo.
 
-Esta versión experimental sincroniza las entradas. Los nombres en pantalla y la verificación de desincronización del estado de juego siguen pendientes.
+Si las pantallas se separan, pulsa **Marcar desincronización** y luego **Copiar registro** en ambos launchers. Netplay también guarda los archivos en `logs/acc2/` dentro de su carpeta de datos. Los dos registros tienen el mismo identificador y permiten comparar la latencia, las pausas, las huellas de los mandos por cuadro y muestras del generador aleatorio. Las muestras son diagnósticas y no equivalen a una verificación completa del estado del juego.
+
+Los nombres en pantalla siguen pendientes.

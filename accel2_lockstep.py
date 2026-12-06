@@ -1,11 +1,18 @@
 """Exchange frame-tagged ACC2 controller input over an established ZeroTier TCP socket."""
 
+from collections import deque
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
 import math
+from pathlib import Path
+import secrets
 import select
 import socket
 from statistics import median
 from struct import Struct, unpack
 import time
+from zlib import crc32
 
 from build_accel2_sync_state import AGREED, CAPTURED, CRC, FRAME, HOLD, MODE, SIGNATURE, SIGNATURE_WORD
 from pine import PineError
@@ -15,9 +22,50 @@ MIN_DELAY = 10
 MAX_DELAY = 24
 FRAME_MS = 1000 / 60
 PROBE_COUNT = 7
+PROTOCOL_VERSION = 4
 RING_SIZE = 32
 PACKET = Struct("!I32s")
+START_INFO = Struct(f"!8sB{PROBE_COUNT}H")
 NEUTRAL = bytes.fromhex("00 79 ff ff 7f 7f 7f 7f") + bytes(23) + b"\x5a"
+# The Accel 2 rand routine reads this context pointer and the state at +0xa8.
+RNG_CONTEXT = 0x3FAF58
+
+
+def receive_exact(conn, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
+
+
+class MatchLog:
+    def __init__(self, directory, session, role):
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        self.path = directory / f"acc2-{session}-{role}.jsonl"
+        self.file = self.path.open("x", encoding="utf-8", buffering=1)
+        self.started = time.monotonic()
+        self.inputs = sha256()
+        self.recent = deque(maxlen=120)
+
+    def event(self, event, **details):
+        entry = {"event": event, "elapsed_ms": round((time.monotonic() - self.started) * 1000), **details}
+        self.file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def pair(self, frame, p1, p2):
+        self.inputs.update(PACKET.pack(frame, p1) + p2)
+        self.recent.append((frame, f"{crc32(p1):08x}", f"{crc32(p2):08x}"))
+
+    def snapshot(self, event, pine, captured, remote, published, **details):
+        context = pine.read(RNG_CONTEXT, 4)
+        if 0x100000 <= context <= 0x1FFFF50 and context % 8 == 0:
+            before, rng, after = pine.batch([("r", FRAME, 4), ("r", context + 0xA8, 8), ("r", FRAME, 4)])
+            details["rng_sample"] = {"before": before, "after": after, "value": f"{rng:016x}"}
+        self.event(event, captured=captured, remote=remote, published=published,
+                   input_sha256=self.inputs.hexdigest(), **details)
 
 
 def write_pair(pine, frame, p1, p2):
@@ -51,11 +99,14 @@ def negotiate_delay(conn, guest):
             if token != b"P":
                 raise ConnectionError("El anfitrión interrumpió la medición de latencia de ACC2.")
             conn.sendall(token)
-        answer = conn.recv(1)
-        if not answer or not MIN_DELAY <= answer[0] <= MAX_DELAY:
+        answer = receive_exact(conn, START_INFO.size)
+        if len(answer) != START_INFO.size:
+            raise ConnectionError("El anfitrión no completó la configuración de ACC2.")
+        session, delay, *samples = START_INFO.unpack(answer)
+        if not MIN_DELAY <= delay <= MAX_DELAY:
             raise ValueError("El anfitrión no envió un delay válido para ACC2.")
         conn.sendall(b"R")
-        return answer[0]
+        return session.hex(), delay, [sample / 10 for sample in samples]
 
     samples = []
     for _ in range(PROBE_COUNT):
@@ -65,16 +116,42 @@ def negotiate_delay(conn, guest):
             raise ConnectionError("El invitado interrumpió la medición de latencia de ACC2.")
         samples.append((time.monotonic() - start) * 1000)
     delay = select_delay(samples)
-    conn.sendall(bytes([delay]))
+    session = secrets.token_bytes(8)
+    samples_tenths = [min(65535, round(sample * 10)) for sample in samples]
+    conn.sendall(START_INFO.pack(session, delay, *samples_tenths))
     if conn.recv(1) != b"R":
         raise ConnectionError("El invitado no confirmó el delay de ACC2.")
-    return delay
+    return session.hex(), delay, [sample / 10 for sample in samples_tenths]
 
 
-def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None):
-    delay = negotiate_delay(conn, guest)
+def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None, *,
+         log_dir=None, on_log=None, mark_requested=None):
+    session, delay, samples = negotiate_delay(conn, guest)
     if cancelled.is_set():
         return
+    role = "guest" if guest else "host"
+    log = MatchLog(log_dir, session, role) if log_dir is not None else None
+    try:
+        if log is not None:
+            log.event("start", session=session, role=role, utc=datetime.now(timezone.utc).isoformat(),
+                      protocol=PROTOCOL_VERSION, crc=f"{CRC:08X}", delay=delay,
+                      max_lead=delay // 2, rtt_ms=samples)
+            if on_log is not None:
+                on_log(log.path)
+        run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, log, mark_requested)
+    except (OSError, PineError, ValueError) as error:
+        if log is not None:
+            log.event("error", reason=str(error))
+        raise
+    finally:
+        if log is not None:
+            try:
+                log.event("end", cancelled=cancelled.is_set())
+            finally:
+                log.file.close()
+
+
+def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, log, mark_requested):
     max_lead = delay // 2
     local_inputs, remote_inputs = {}, {}
     local_frame = remote_frame = 0
@@ -88,6 +165,8 @@ def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None):
     published = max_lead
     for frame in range(1, published + 1):
         write_pair(pine, frame, NEUTRAL, NEUTRAL)
+        if log is not None:
+            log.pair(frame, NEUTRAL, NEUTRAL)
     pine.batch([("w", MODE, 1, 4), ("w", HOLD, 0, 4)])
     try:
         if on_connected is not None:
@@ -129,6 +208,10 @@ def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None):
                     p1, p2 = (remote, local) if guest else (local, remote)
                 write_pair(pine, frame, p1, p2)
                 published = frame
+                if log is not None:
+                    log.pair(frame, p1, p2)
+                    if frame % 60 == 0:
+                        log.snapshot("progress", pine, captured, remote_frame, published)
 
             now = time.monotonic()
             if captured <= published:
@@ -136,9 +219,17 @@ def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None):
             elif waiting_since is None:
                 waiting_since = now
             is_waiting = waiting_since is not None and now - waiting_since >= 0.08
-            if on_waiting is not None and is_waiting != waiting:
-                on_waiting(is_waiting)
+            if is_waiting != waiting:
+                if on_waiting is not None:
+                    on_waiting(is_waiting)
+                if log is not None:
+                    log.event("wait" if is_waiting else "resume", captured=captured,
+                              remote=remote_frame, published=published)
             waiting = is_waiting
+            if log is not None and mark_requested is not None and mark_requested.is_set():
+                mark_requested.clear()
+                log.snapshot("desync_marker", pine, captured, remote_frame, published,
+                             recent_inputs=list(log.recent))
     finally:
         try:
             if pine.game_crc().upper() == f"{CRC:08X}" and pine.read(SIGNATURE, 4) == SIGNATURE_WORD:
@@ -148,3 +239,6 @@ def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None):
                 pine.write(MODE, 0)
         except (OSError, PineError):
             pass
+        if log is not None:
+            log.event("final_progress", captured=local_frame, remote=remote_frame, published=published,
+                      input_sha256=log.inputs.hexdigest())

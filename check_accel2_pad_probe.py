@@ -13,7 +13,7 @@ from urllib.request import HTTPSHandler, Request, build_opener
 from discord_auth import NoRedirect, UA, ssl_context
 from koth_client import DEFAULT_URL
 
-from accel2_lockstep import play
+from accel2_lockstep import PROTOCOL_VERSION, play, receive_exact
 from build_accel2_sync_state import FRAME, HOLD, SIGNATURE, SIGNATURE_WORD
 from patch_accel2_pad_probe import PAD_CALL, PROBE_BASE
 from pine import Pine, PineError
@@ -21,7 +21,7 @@ from rooms import uses_interface
 
 
 PROBE_PORT = 47408
-GREETING = b"ACC2-LOCKSTEP-3 76DC0E3B\n"
+GREETING = f"ACC2-LOCKSTEP-{PROTOCOL_VERSION} 76DC0E3B\n".encode("ascii")
 STATE_NAME = "accel2-lockstep-test.p2s"
 STATE_SIZE = 9835562
 STATE_SHA256 = "2c466bf1dbc7d60441b06651fe81a6b7c6fb975f088c3dfcbc194c89a3fb5bd2"
@@ -139,7 +139,8 @@ def check(pine, release):
         print("Espera liberada para jugar en local.")
 
 
-def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=None):
+def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=None, *,
+                 log_dir=None, on_log=None, mark_requested=None):
     """Release a held probe only after the other PC confirms its own held probe."""
     pine = Pine(slot=slot, timeout=3)
     try:
@@ -151,7 +152,8 @@ def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=N
                 raise ValueError("La IP del anfitrión no usa la interfaz ZeroTier seleccionada.")
             with socket.create_connection((peer, PROBE_PORT), timeout=3, source_address=(address, 0)) as conn:
                 if exchange(conn, pine, cancelled):
-                    play(conn, pine, True, cancelled, on_connected, on_waiting)
+                    play(conn, pine, True, cancelled, on_connected, on_waiting,
+                         log_dir=log_dir, on_log=on_log, mark_requested=mark_requested)
                 elif not cancelled.is_set():
                     raise PineError("El anfitrión no confirmó el estado de sincronización de ACC2.")
         else:
@@ -170,7 +172,8 @@ def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=N
                         except OSError:
                             continue
                         if ready:
-                            play(conn, pine, False, cancelled, on_connected, on_waiting)
+                            play(conn, pine, False, cancelled, on_connected, on_waiting,
+                                 log_dir=log_dir, on_log=on_log, mark_requested=mark_requested)
                             return
     finally:
         pine.close()
@@ -180,8 +183,7 @@ def exchange(conn, pine, cancelled):
     conn.settimeout(3)
     # Both sides already validated their emulator before sending the greeting.
     conn.sendall(GREETING)
-    with conn.makefile("rb") as reader:
-        received = reader.read(len(GREETING))
+    received = receive_exact(conn, len(GREETING))
     if received != GREETING or cancelled.is_set():
         return False
     if not validate_probe(pine):
