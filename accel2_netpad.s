@@ -129,9 +129,9 @@ clock_request:
     lw      $t1, 0x204($t0)
     beq     $t1, $zero, offline_clock
     lbu     $t1, 0($a0)
+    # The native countdown advances only when none of the low three bits are set.
     andi    $t1, $t1, 7
-    addiu   $t2, $zero, 2
-    bne     $t1, $t2, clock_done
+    bne     $t1, $zero, clock_done
     addiu   $t1, $zero, 1
     sw      $t1, 0x210($t0)
 clock_done:
