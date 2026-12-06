@@ -179,6 +179,7 @@ def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None, *,
 def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, log, mark_requested):
     local_inputs, remote_inputs = {}, {}
     local_clock, remote_clock = {}, {}
+    local_trace, remote_trace = deque(maxlen=120), deque(maxlen=120)
     local_frame = remote_frame = 0
     checkpoint = 1
     local_check = remote_check = None
@@ -210,6 +211,8 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 controls, state, tick_clock = read_capture(pine, frame)
                 local_inputs[frame] = controls
                 local_clock[frame] = tick_clock
+                if log is not None:
+                    local_trace.append((frame, state, tick_clock))
                 if frame == checkpoint:
                     local_check = state
                 conn.sendall(PACKET.pack(frame, controls, *state, tick_clock))
@@ -234,6 +237,8 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                         raise ValueError("El otro PC envió un cuadro fuera de orden.")
                     remote_inputs[frame] = controls
                     remote_clock[frame] = tick_clock
+                    if log is not None:
+                        remote_trace.append((frame, tuple(state), tick_clock))
                     remote_frame = frame
                     if frame == checkpoint:
                         remote_check = tuple(state)
@@ -250,6 +255,14 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                                 log.event("desync", frame=checkpoint, last_published=published,
                                           local=state_details(local_check), remote=state_details(remote_check),
                                           input_sha256=log.inputs.hexdigest())
+                                remote_samples = {frame: (state, tick) for frame, state, tick in remote_trace}
+                                for frame, state, tick in local_trace:
+                                    if frame not in remote_samples:
+                                        continue
+                                    peer_state, peer_tick = remote_samples[frame]
+                                    log.event("desync_frame", frame=frame,
+                                              local=state_details(state), remote=state_details(peer_state),
+                                              local_clock_requested=bool(tick), remote_clock_requested=bool(peer_tick))
                             raise DesyncError(f"Desincronización en el cuadro {checkpoint}. Ambos emuladores quedan detenidos.")
                         if local_check != recovery:
                             addresses = (CLOCK_REMAINING, CLOCK_ELAPSED)
