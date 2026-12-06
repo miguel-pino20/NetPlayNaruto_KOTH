@@ -22,7 +22,7 @@ MIN_DELAY = 10
 MAX_DELAY = 24
 FRAME_MS = 1000 / 60
 PROBE_COUNT = 7
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 RING_SIZE = 32
 CHECK_INTERVAL = 30
 PACKET = Struct("!I32s4I")
@@ -30,6 +30,9 @@ START_INFO = Struct(f"!8sB{PROBE_COUNT}H")
 NEUTRAL = bytes.fromhex("00 79 ff ff 7f 7f 7f 7f") + bytes(23) + b"\x5a"
 # The Accel 2 rand routine reads this context pointer and the state at +0xa8.
 RNG_CONTEXT = 0x3FAF58
+CLOCK_REMAINING = 0x6B28D4
+CLOCK_ELAPSED = 0x6B28D8
+CLOCK_TICK = round((1 << 24) / 60)
 
 
 class DesyncError(PineError):
@@ -91,6 +94,18 @@ def read_capture(pine, frame):
 def state_details(sample):
     remaining, elapsed, rng_lo, rng_hi = sample
     return {"clock_remaining": remaining, "clock_elapsed": elapsed, "rng": f"{rng_hi:08x}{rng_lo:08x}"}
+
+
+def clock_recovery(local, remote):
+    """Reconcile a single 60 Hz clock tick at an otherwise matching barrier."""
+    remaining, elapsed = local[:2]
+    peer_remaining, peer_elapsed = remote[:2]
+    if (local[2:] == remote[2:] and any(local[2:])
+            and remaining > 0 and peer_remaining > 0
+            and remaining + elapsed == peer_remaining + peer_elapsed
+            and abs(abs(elapsed - peer_elapsed) - CLOCK_TICK) <= 1):
+        return max(local, remote, key=lambda state: state[1])
+    return None
 
 
 def select_delay(samples_ms):
@@ -167,6 +182,7 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
     local_frame = remote_frame = 0
     checkpoint = 1
     local_check = remote_check = None
+    recovery = peer_recovery = None
     incoming = bytearray()
     waiting_since = None
     waiting = False
@@ -208,6 +224,11 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 while len(incoming) >= PACKET.size:
                     frame, controls, *state = PACKET.unpack_from(incoming)
                     del incoming[:PACKET.size]
+                    if frame == 0:
+                        if controls != checkpoint.to_bytes(32, "big") or peer_recovery is not None:
+                            raise ValueError("Confirmación de reloj fuera de orden en ACC2.")
+                        peer_recovery = tuple(state)
+                        continue
                     if frame != remote_frame + 1 or frame > local_frame + RING_SIZE:
                         raise ValueError("El otro PC envió un cuadro fuera de orden.")
                     remote_inputs[frame] = controls
@@ -220,15 +241,36 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
             if local_check is not None and remote_check is not None:
                 if local_check != remote_check:
                     desynced = True
+                    if recovery is None:
+                        recovery = clock_recovery(local_check, remote_check)
+                        if recovery is None:
+                            if log is not None:
+                                log.event("desync", frame=checkpoint, last_published=published,
+                                          local=state_details(local_check), remote=state_details(remote_check),
+                                          input_sha256=log.inputs.hexdigest())
+                            raise DesyncError(f"Desincronización en el cuadro {checkpoint}. Ambos emuladores quedan detenidos.")
+                        if local_check != recovery:
+                            addresses = (CLOCK_REMAINING, CLOCK_ELAPSED)
+                            pine.batch([("w", addr, value, 4) for addr, value in zip(addresses, recovery[:2])])
+                            if tuple(pine.batch([("r", addr, 4) for addr in addresses])) != recovery[:2]:
+                                raise PineError("No se pudo verificar el reloj corregido de ACC2.")
+                        conn.sendall(PACKET.pack(0, checkpoint.to_bytes(32, "big"), *recovery))
+                    if peer_recovery is None:
+                        continue
+                    if peer_recovery != recovery:
+                        raise DesyncError(f"Los relojes de ACC2 no se igualaron en el cuadro {checkpoint}.")
                     if log is not None:
-                        log.event("desync", frame=checkpoint, last_published=published,
-                                  local=state_details(local_check), remote=state_details(remote_check),
-                                  input_sha256=log.inputs.hexdigest())
-                    raise DesyncError(f"Desincronización en el cuadro {checkpoint}. Ambos emuladores quedan detenidos.")
+                        log.event("clock_recovered", frame=checkpoint, local=state_details(local_check),
+                                  remote=state_details(remote_check), corrected=state_details(recovery))
+                    local_check = recovery
+                    desynced = False
+                elif peer_recovery is not None:
+                    raise ValueError("Confirmación de reloj inesperada en ACC2.")
                 if log is not None:
                     log.event("checkpoint", frame=checkpoint, **state_details(local_check))
                 checkpoint = CHECK_INTERVAL if checkpoint == 1 else checkpoint + CHECK_INTERVAL
                 local_check = remote_check = None
+                recovery = peer_recovery = None
 
             available = min(remote_frame + max_lead, min(local_frame, remote_frame) + delay, checkpoint - 1)
             for frame in range(published + 1, available + 1):
