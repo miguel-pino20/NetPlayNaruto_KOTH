@@ -380,11 +380,11 @@ luego rellena `detector` (`result_addr`, `p1_value`, `p2_value`, `draw_value`). 
 
 ## Prueba de sincronización de Accel 2 en dos PCs
 
-La rama `accel2/zerotier-probe` sincroniza los mandos de **SLPS-25837**, CRC **76DC0E3B**, por ZeroTier. El estado `accel2-lockstep-test.p2s` se descarga desde [Django Tourney](https://narutimateonline.servegame.com/descargas/accel2/sincronizacion/).
+La rama `accel2/zerotier-probe` sincroniza los mandos de **SLPS-25837**, CRC **76DC0E3B**, por ZeroTier. El estado `accel2-checkpoint-test.p2s` se descarga desde [Django Tourney](https://narutimateonline.servegame.com/descargas/accel2/punto-de-control/).
 
 1. En ambos PCs, abre el Accel 2 modificado en PCSX2 y activa PINE en el puerto 28011. Selecciona **Jugar → Partida casual → ZeroTier → ACC2** en el launcher.
 2. En el anfitrión, pulsa **Probar ACC2 por ZeroTier**. En el invitado, usa **Conectar por IP** con la IP ZeroTier del anfitrión. La prueba usa TCP 47408.
-3. El launcher instala el mismo estado en una ranura de PCSX2 y espera al otro PC. Una vez conectados, el mando principal del anfitrión controla P1 y el mando principal del invitado controla P2. Ambos PCs acuerdan un retardo de 10 a 24 cuadros según la latencia y su variación al conectar. El launcher muestra el valor acordado. Si un emulador se adelanta, la partida espera a que el otro alcance los cuadros pendientes. Una desconexión detiene la prueba y requiere iniciarla de nuevo.
+3. El launcher instala el mismo estado en una ranura de PCSX2 y espera al otro PC. Una vez conectados, el mando principal del anfitrión controla P1 y el mando principal del invitado controla P2. Ambos PCs acuerdan un retardo de 10 a 24 cuadros según la latencia y su variación al conectar. El launcher muestra el valor acordado. Si un emulador se adelanta, la partida espera a que el otro alcance los cuadros pendientes. Cada 30 cuadros, y antes del primer cuadro, ambos comparan el reloj y el valor del generador aleatorio. Si difieren, la prueba se detiene antes de que ese cuadro se aplique. Quedan registrados ambos valores para diagnosticarlo. Una desconexión también detiene la prueba. Para volver a jugar, inicia una sesión nueva desde el mismo estado.
 
 Si las pantallas se separan, pulsa **Marcar desincronización** y luego **Copiar registro** en ambos launchers. Netplay también guarda los archivos en `logs/acc2/` dentro de su carpeta de datos. Los dos registros tienen el mismo identificador y permiten comparar la latencia, las pausas, las huellas de los mandos por cuadro y muestras del generador aleatorio. Las muestras son diagnósticas y no equivalen a una verificación completa del estado del juego.
 

@@ -22,13 +22,18 @@ MIN_DELAY = 10
 MAX_DELAY = 24
 FRAME_MS = 1000 / 60
 PROBE_COUNT = 7
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 RING_SIZE = 32
-PACKET = Struct("!I32s")
+CHECK_INTERVAL = 30
+PACKET = Struct("!I32s4I")
 START_INFO = Struct(f"!8sB{PROBE_COUNT}H")
 NEUTRAL = bytes.fromhex("00 79 ff ff 7f 7f 7f 7f") + bytes(23) + b"\x5a"
 # The Accel 2 rand routine reads this context pointer and the state at +0xa8.
 RNG_CONTEXT = 0x3FAF58
+
+
+class DesyncError(PineError):
+    pass
 
 
 def receive_exact(conn, size):
@@ -56,7 +61,7 @@ class MatchLog:
         self.file.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     def pair(self, frame, p1, p2):
-        self.inputs.update(PACKET.pack(frame, p1) + p2)
+        self.inputs.update(frame.to_bytes(4, "big") + p1 + p2)
         self.recent.append((frame, f"{crc32(p1):08x}", f"{crc32(p2):08x}"))
 
     def snapshot(self, event, pine, captured, remote, published, **details):
@@ -77,10 +82,15 @@ def write_pair(pine, frame, p1, p2):
 
 def read_capture(pine, frame):
     address = CAPTURED + (frame % RING_SIZE) * 64
-    words = pine.batch([("r", address + index * 4, 4) for index in range(9)])
+    words = pine.batch([("r", address + index * 4, 4) for index in range(13)])
     if words[0] != frame:
         raise PineError("ACC2 perdió una captura de mandos. Vuelve a iniciar la prueba.")
-    return b"".join(word.to_bytes(4, "little") for word in words[1:])
+    return b"".join(word.to_bytes(4, "little") for word in words[1:9]), tuple(words[9:])
+
+
+def state_details(sample):
+    remaining, elapsed, rng_lo, rng_hi = sample
+    return {"clock_remaining": remaining, "clock_elapsed": elapsed, "rng": f"{rng_hi:08x}{rng_lo:08x}"}
 
 
 def select_delay(samples_ms):
@@ -155,20 +165,25 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
     max_lead = delay // 2
     local_inputs, remote_inputs = {}, {}
     local_frame = remote_frame = 0
+    checkpoint = 1
+    local_check = remote_check = None
     incoming = bytearray()
-    last_receive = time.monotonic()
     waiting_since = None
     waiting = False
-
-    # Prime only the agreed lead. Further frames are released as the other
-    # emulator confirms that it is still advancing.
-    published = max_lead
-    for frame in range(1, published + 1):
-        write_pair(pine, frame, NEUTRAL, NEUTRAL)
-        if log is not None:
-            log.pair(frame, NEUTRAL, NEUTRAL)
-    pine.batch([("w", MODE, 1, 4), ("w", HOLD, 0, 4)])
+    published = 0
+    desynced = False
     try:
+        if pine.read(FRAME, 4) != 0 or pine.read(HOLD, 4) != 1:
+            raise PineError("ACC2 no está detenido en el estado inicial.")
+        pine.write(MODE, 1)
+        conn.sendall(b"S")
+        if conn.recv(1) != b"S":
+            raise ConnectionError("El otro emulador no confirmó el arranque de ACC2.")
+        if cancelled.is_set():
+            return
+        # Frame 1 stays behind the input gate until both checkpoints match.
+        pine.write(HOLD, 0)
+        last_receive = time.monotonic()
         if on_connected is not None:
             on_connected(delay)
         while not cancelled.is_set():
@@ -176,9 +191,11 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
             if captured < local_frame or captured - local_frame >= RING_SIZE:
                 raise PineError("El estado de ACC2 cambió durante la partida.")
             for frame in range(local_frame + 1, captured + 1):
-                controls = read_capture(pine, frame)
+                controls, state = read_capture(pine, frame)
                 local_inputs[frame] = controls
-                conn.sendall(PACKET.pack(frame, controls))
+                if frame == checkpoint:
+                    local_check = state
+                conn.sendall(PACKET.pack(frame, controls, *state))
             local_frame = captured
 
             readable, _, _ = select.select([conn], [], [], 0.002)
@@ -189,16 +206,31 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 incoming.extend(data)
                 last_receive = time.monotonic()
                 while len(incoming) >= PACKET.size:
-                    frame, controls = PACKET.unpack_from(incoming)
+                    frame, controls, *state = PACKET.unpack_from(incoming)
                     del incoming[:PACKET.size]
                     if frame != remote_frame + 1 or frame > local_frame + RING_SIZE:
                         raise ValueError("El otro PC envió un cuadro fuera de orden.")
                     remote_inputs[frame] = controls
                     remote_frame = frame
+                    if frame == checkpoint:
+                        remote_check = tuple(state)
             if time.monotonic() - last_receive > 12:
                 raise TimeoutError("Se agotó la espera de entradas del otro PC.")
 
-            available = min(remote_frame + max_lead, min(local_frame, remote_frame) + delay)
+            if local_check is not None and remote_check is not None:
+                if local_check != remote_check:
+                    desynced = True
+                    if log is not None:
+                        log.event("desync", frame=checkpoint, last_published=published,
+                                  local=state_details(local_check), remote=state_details(remote_check),
+                                  input_sha256=log.inputs.hexdigest())
+                    raise DesyncError(f"Desincronización en el cuadro {checkpoint}. Ambos emuladores quedan detenidos.")
+                if log is not None:
+                    log.event("checkpoint", frame=checkpoint, **state_details(local_check))
+                checkpoint = CHECK_INTERVAL if checkpoint == 1 else checkpoint + CHECK_INTERVAL
+                local_check = remote_check = None
+
+            available = min(remote_frame + max_lead, min(local_frame, remote_frame) + delay, checkpoint - 1)
             for frame in range(published + 1, available + 1):
                 if frame <= delay:
                     p1 = p2 = NEUTRAL
@@ -233,10 +265,15 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
     finally:
         try:
             if pine.game_crc().upper() == f"{CRC:08X}" and pine.read(SIGNATURE, 4) == SIGNATURE_WORD:
-                if not cancelled.is_set():
+                if desynced:
+                    # Leave MODE active so the pending checkpoint never applies.
+                    pine.write(HOLD, 1)
+                elif cancelled.is_set():
+                    pine.batch([("w", MODE, 0, 4), ("w", HOLD, 0, 4)])
+                else:
                     # A failed link must not silently turn into an offline match.
                     pine.write(HOLD, 1)
-                pine.write(MODE, 0)
+                    pine.write(MODE, 0)
         except (OSError, PineError):
             pass
         if log is not None:

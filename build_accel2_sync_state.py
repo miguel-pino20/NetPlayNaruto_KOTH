@@ -17,7 +17,7 @@ HOLD = PROBE_BASE + 0x208
 FRAME = PROBE_BASE + 0x20C
 AGREED = PROBE_BASE + 0x400
 CAPTURED = PROBE_BASE + 0x1400
-SIGNATURE_WORD = int.from_bytes(b"NP2L", "little")
+SIGNATURE_WORD = int.from_bytes(b"NP2C", "little")
 MEMORY = "eeMemory.bin"
 
 

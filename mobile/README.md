@@ -151,7 +151,7 @@ Consulta [UPDATES.md](../UPDATES.md) antes de publicar.
 
 Usa la rama `accel2/zerotier-probe` en el PC y la APK de pruebas de esa misma rama en Android. Ambos emuladores deben abrir Accel 2 **SLPS-25837 / 76DC0E3B** con PINE activo en **28011**.
 
-1. En el celular, abre **Conexión**, elige **acc2** en **Estado compartido para ARMSX2** y pulsa **Descargar estado en Descargas**. Importa `accel2-lockstep-test.p2s` en el **slot 1 visible** de ARMSX2. Android separa el almacenamiento de ambas apps, así que el launcher descarga y verifica el archivo, y ARMSX2 lo importa.
+1. En el celular, abre **Conexión**, elige **acc2** en **Estado compartido para ARMSX2** y pulsa **Descargar estado en Descargas**. Importa `accel2-checkpoint-test.p2s` en el **slot 1 visible** de ARMSX2. Android separa el almacenamiento de ambas apps, así que el launcher descarga y verifica el archivo, y ARMSX2 lo importa.
 2. Configura en **Conexión** la IPv4 de ZeroTier del celular. En el PC selecciona **ZeroTier → ACC2 → Probar ACC2 por ZeroTier**.
 3. En el celular selecciona **Partida → Cliente P2 → ZeroTier → acc2**, introduce la IPv4 de ZeroTier del PC y pulsa **Conectar por IP**. Vuelve a ARMSX2 y pulsa **Reanudar**. El servicio carga el slot 1 y negocia el mismo retardo que el PC. Para invertir los roles, usa **Host P1 → ZeroTier → acc2** en el celular y conecta por IP desde el PC.
 

@@ -14,7 +14,7 @@ from discord_auth import NoRedirect, UA, ssl_context
 from koth_client import DEFAULT_URL
 
 from accel2_lockstep import PROTOCOL_VERSION, play, receive_exact
-from build_accel2_sync_state import FRAME, HOLD, SIGNATURE, SIGNATURE_WORD
+from build_accel2_sync_state import FRAME, HOLD, MODE, SIGNATURE, SIGNATURE_WORD
 from patch_accel2_pad_probe import PAD_CALL, PROBE_BASE
 from pine import Pine, PineError
 from rooms import uses_interface
@@ -22,9 +22,9 @@ from rooms import uses_interface
 
 PROBE_PORT = 47408
 GREETING = f"ACC2-LOCKSTEP-{PROTOCOL_VERSION} 76DC0E3B\n".encode("ascii")
-STATE_NAME = "accel2-lockstep-test.p2s"
-STATE_SIZE = 9835562
-STATE_SHA256 = "2c466bf1dbc7d60441b06651fe81a6b7c6fb975f088c3dfcbc194c89a3fb5bd2"
+STATE_NAME = "accel2-checkpoint-test.p2s"
+STATE_SIZE = 9835652
+STATE_SHA256 = "41d54698d2609b4e9b74cf3d9c48dcf8d9bde55ec2812d82941a9f53298950a0"
 
 
 def validate_game(pine):
@@ -36,7 +36,7 @@ def validate_probe(pine):
     validate_game(pine)
     signature, call = pine.batch([("r", SIGNATURE, 4), ("r", PAD_CALL, 4)])
     if signature != SIGNATURE_WORD or call != 0x0C000000 | (PROBE_BASE >> 2):
-        raise PineError("Carga el estado experimental accel2-lockstep-test.p2s.")
+        raise PineError("Carga el estado experimental accel2-checkpoint-test.p2s.")
 
     return pine.read(HOLD, 4) == 1
 
@@ -56,7 +56,7 @@ def download_probe_state(cache_dir):
     if is_probe_state(state):
         return state
 
-    request = Request(f"{DEFAULT_URL}/descargas/accel2/sincronizacion/", headers={"User-Agent": UA})
+    request = Request(f"{DEFAULT_URL}/descargas/accel2/punto-de-control/", headers={"User-Agent": UA})
     opener = build_opener(NoRedirect(), HTTPSHandler(context=ssl_context()))
     with opener.open(request, timeout=20) as response:
         data = response.read(STATE_SIZE + 1)
@@ -135,7 +135,7 @@ def check(pine, release):
     before = pine.read(FRAME, 4)
     print(f"Estado validado. Espera activa: {'sí' if held else 'no'}. Último cuadro sincronizado: {before}.")
     if release and held:
-        pine.write(HOLD, 0)
+        pine.batch([("w", MODE, 0, 4), ("w", HOLD, 0, 4)])
         print("Espera liberada para jugar en local.")
 
 

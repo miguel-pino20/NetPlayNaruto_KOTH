@@ -44,6 +44,32 @@ capture_word:
     addiu   $t5, $t5, 4
     bne     $t5, $t8, capture_word
     addiu   $t7, $t7, 4
+    # Sample the actual battle clock and PRNG while the game thread is at
+    # this frame's input barrier, before publishing the capture tag.
+    lui     $t6, 0x6b
+    lw      $t7, 0x28d4($t6)
+    sw      $t7, 0($t5)
+    lw      $t7, 0x28d8($t6)
+    sw      $t7, 4($t5)
+    sw      $zero, 8($t5)
+    sw      $zero, 12($t5)
+    lui     $t6, 0x40
+    lw      $t7, -0x50a8($t6)
+    lui     $t6, 0x10
+    sltu    $t8, $t7, $t6
+    bne     $t8, $zero, commit_capture
+    andi    $t8, $t7, 7
+    bne     $t8, $zero, commit_capture
+    lui     $t6, 0x200
+    addiu   $t6, $t6, -0xb0
+    sltu    $t8, $t7, $t6
+    beq     $t8, $zero, commit_capture
+    nop
+    lw      $t6, 0xa8($t7)
+    sw      $t6, 8($t5)
+    lw      $t6, 0xac($t7)
+    sw      $t6, 12($t5)
+commit_capture:
     sync
     sw      $t4, -36($t5)
     sw      $t4, 0x20c($t0)
