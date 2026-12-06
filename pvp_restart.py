@@ -7,8 +7,6 @@ import struct
 import threading
 import time
 
-from appdata import write_json
-
 MAGIC = b'RST1'
 PACKET = struct.Struct('<4sIBB16s')
 PROBE, REQUEST, ACCEPT, REJECT, COMMIT = range(5)
@@ -40,6 +38,8 @@ def read(path):
 
 
 def command(stop_file, action, status):
+    from appdata import write_json
+
     write_json(paths(stop_file)[1], {'action': action, 'id': status['id']}, private=True)
 
 
@@ -71,6 +71,8 @@ class Restart:
     def publish(self):
         status = {'phase': self.phase, 'id': self.control_id(), 'detail': self.detail}
         if status != self.published:
+            from appdata import write_json
+
             write_json(self.status_file, status, private=True)
             self.published = status
             print('PVP_RESTART_STATE ' + json.dumps(status), flush=True)

@@ -1119,6 +1119,7 @@ class MobileApp(App):
             return
         from updates import install_update
         try:
+            self.persist()
             self.say(install_update(self.user_data_dir))
         except Exception as error:
             self.say(str(error))
