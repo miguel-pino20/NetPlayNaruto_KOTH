@@ -80,7 +80,7 @@ def main():
     project = appdir / "usr/share/un5-netplay"
     project.mkdir(parents=True)
     # Include source files, never a virtualenv, account/session data, BIOS or games.
-    modules = ("appdata core_link discord_auth hill i18n koth_client launcher launcher_account "
+    modules = ("appdata check_accel2_pad_probe patch_accel2_pad_probe core_link discord_auth hill i18n koth_client launcher launcher_account "
                "launcher_avatar launcher_core launcher_koth launcher_tournaments launcher_theme lockstep netlink netplay "
                "node pine pvp_restart release_info rooms scoreboard simgame spectator statesync updater wire zerotier_networks").split()
     for module in modules:

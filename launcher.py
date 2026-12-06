@@ -1264,7 +1264,8 @@ class Launcher(tk.Tk):
         self.pvp_game_picker = ttk.Combobox(game_row, textvariable=pvp_game, values=("UN5", "UN6"),
                                            state="readonly", width=8)
         self.pvp_game_picker.pack(side="right")
-        if pvp_game.get() not in ("UN5", "UN6"):
+        self.pvp_game_picker.bind("<<ComboboxSelected>>", lambda _event: self._sync_mode())
+        if pvp_game.get() not in ("UN5", "UN6", "ACC2"):
             pvp_game.set(core.DEFAULTS["pvp_game"])
         self._note(self.casual_box, tr("note.delay"))
 
@@ -1481,6 +1482,10 @@ class Launcher(tk.Tk):
         else:
             self.casual_box.pack_forget()
         direct = casual and self.casual_transport.get() == 'zerotier'
+        games = ("UN5", "UN6", "ACC2") if direct else ("UN5", "UN6")
+        self.pvp_game_picker.configure(values=games)
+        if casual and self.v["pvp_game"].get() not in games:
+            self.v["pvp_game"].set(core.DEFAULTS["pvp_game"])
         if casual and not direct:
             self.host_box.pack(fill='x')
         else:
@@ -1515,7 +1520,10 @@ class Launcher(tk.Tk):
         panel.pack(side='top', fill='both', expand=True, pady=(0, 13))
         if not casual:
             panel.refresh()
-        self.start_btn.configure(text=tr('koth.join' if mode == 'koth' else 'nav.zt_host' if direct else 'nav.net_host'))
+        acc2 = direct and self.v["pvp_game"].get() == "ACC2"
+        self.start_btn.configure(text=tr('acc2.host' if acc2 else
+                                         'koth.join' if mode == 'koth' else
+                                         'nav.zt_host' if direct else 'nav.net_host'))
         self.rooms_hint.configure(text=tr('rooms.zt_hint' if direct else 'rooms.join_hint'))
         if direct:
             self.zt_room_actions.pack(side="right", before=self.rooms_status, padx=(10, 0))
@@ -2421,6 +2429,37 @@ class Launcher(tk.Tk):
         if args:
             self._spawn(args, tr("run.load"))
 
+    def _start_accel2_probe(self, role, host_ip):
+        if role == "guest" and host_ip is None:
+            return self._join_zerotier_ip()
+        from check_accel2_pad_probe import PROBE_PORT, connect_peer
+
+        address = self.v["zerotier_address"].get().strip()
+        try:
+            core.zerotier_args({"zerotier_address": address, "zerotier_host": host_ip or ""}, role)
+        except ValueError as error:
+            return messagebox.showerror(tr("zt.settings"), str(error), parent=self)
+
+        dialog = tk.Toplevel(self, bg=PANEL, padx=20, pady=16)
+        dialog.title(tr("acc2.host"))
+        dialog.transient(self)
+        cancelled = threading.Event()
+        dialog.bind("<Destroy>", lambda _event: cancelled.set(), add="+")
+        status = tk.Label(dialog, bg=PANEL, fg=TEXT, wraplength=420, justify="left",
+                          text=tr("acc2.wait_host" if role == "host" else "acc2.wait_guest",
+                                  addr=host_ip or address, port=PROBE_PORT))
+        status.pack(anchor="w", pady=(0, 12))
+        PillButton(dialog, text=tr("nav.close_view"), command=dialog.destroy).pack(anchor="e")
+        dialog.grab_set()
+
+        def finished(_result, error):
+            status.configure(text=error or tr("acc2.ready"))
+
+        def connect():
+            connect_peer(address, host_ip, int(core.FIXED["pine_slot"]), cancelled)
+
+        self._window_task(dialog, connect, finished)
+
     def start(self, role="host", *, host_ip=None):
         if self._koth_pending or self.backend.running or self._after_sync or self._after_allow:
             return
@@ -2436,6 +2475,8 @@ class Launcher(tk.Tk):
                 return messagebox.showinfo(tr('hill.title'), tr('koth.pick'))
             return self.hill(event)
 
+        if direct and self.v["pvp_game"].get() == "ACC2":
+            return self._start_accel2_probe(role, host_ip)
         address = self.v["zerotier_address"].get().strip()
         if direct and not address:
             return messagebox.showinfo(tr('zt.settings'), tr('rooms.zt_no_address'))
