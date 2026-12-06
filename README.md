@@ -384,6 +384,6 @@ La rama `accel2/zerotier-probe` sincroniza los mandos de **SLPS-25837**, CRC **7
 
 1. En ambos PCs, abre el Accel 2 modificado en PCSX2 y activa PINE en el puerto 28011. Selecciona **Jugar → Partida casual → ZeroTier → ACC2** en el launcher.
 2. En el anfitrión, pulsa **Probar ACC2 por ZeroTier**. En el invitado, usa **Conectar por IP** con la IP ZeroTier del anfitrión. La prueba usa TCP 47408.
-3. El launcher instala el mismo estado en una ranura de PCSX2 y espera al otro PC. Una vez conectados, el mando principal del anfitrión controla P1 y el mando principal del invitado controla P2. Ambos PCs acuerdan un retardo de 10 a 24 cuadros según la latencia y su variación al conectar. El launcher muestra el valor acordado.
+3. El launcher instala el mismo estado en una ranura de PCSX2 y espera al otro PC. Una vez conectados, el mando principal del anfitrión controla P1 y el mando principal del invitado controla P2. Ambos PCs acuerdan un retardo de 10 a 24 cuadros según la latencia y su variación al conectar. El launcher muestra el valor acordado. Si un emulador se adelanta, la partida espera a que el otro alcance los cuadros pendientes. Una desconexión detiene la prueba y requiere iniciarla de nuevo.
 
 Esta versión experimental sincroniza las entradas. Los nombres en pantalla y la verificación de desincronización del estado de juego siguen pendientes.

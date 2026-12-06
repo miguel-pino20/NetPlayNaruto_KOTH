@@ -2448,7 +2448,9 @@ class Launcher(tk.Tk):
         dialog.title(tr("acc2.host"))
         dialog.transient(self)
         cancelled = threading.Event()
-        connection_delay = queue.SimpleQueue()
+        events = queue.SimpleQueue()
+        delay = None
+        waiting = False
         finished_playing = threading.Event()
         dialog.bind("<Destroy>", lambda _event: cancelled.set(), add="+")
         status = tk.Label(dialog, bg=PANEL, fg=TEXT, wraplength=420, justify="left",
@@ -2459,20 +2461,32 @@ class Launcher(tk.Tk):
 
         def finished(_result, error):
             finished_playing.set()
-            status.configure(text=error or tr("acc2.ended"))
+            status.configure(text=f"{error}\n{tr('acc2.restart')}" if error else tr("acc2.ended"))
 
         def connect():
-            connect_peer(address, host_ip, int(cfg["pine_slot"]), cancelled, connection_delay.put)
+            connect_peer(address, host_ip, int(cfg["pine_slot"]), cancelled,
+                         lambda value: events.put(("delay", value)),
+                         lambda value: events.put(("waiting", value)))
 
         def update_status():
+            nonlocal delay, waiting
             if cancelled.is_set() or finished_playing.is_set():
                 return
-            try:
-                delay = connection_delay.get_nowait()
-            except queue.Empty:
-                self.after(100, update_status)
-                return
-            status.configure(text=tr("acc2.sync", player="P1" if role == "host" else "P2", delay=delay))
+            changed = False
+            while True:
+                try:
+                    key, value = events.get_nowait()
+                except queue.Empty:
+                    break
+                if key == "delay":
+                    delay = value
+                else:
+                    waiting = value
+                changed = True
+            if changed and delay is not None:
+                text = tr("acc2.sync", player="P1" if role == "host" else "P2", delay=delay)
+                status.configure(text=f"{text}\n{tr('acc2.wait_inputs')}" if waiting else text)
+            self.after(100, update_status)
 
         def installed(_result, error):
             if error is not None:

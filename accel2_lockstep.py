@@ -71,16 +71,22 @@ def negotiate_delay(conn, guest):
     return delay
 
 
-def play(conn, pine, guest, cancelled, on_connected=None):
+def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None):
     delay = negotiate_delay(conn, guest)
     if cancelled.is_set():
         return
+    max_lead = delay // 2
     local_inputs, remote_inputs = {}, {}
-    local_frame = remote_frame = paired_frame = 0
+    local_frame = remote_frame = 0
     incoming = bytearray()
     last_receive = time.monotonic()
+    waiting_since = None
+    waiting = False
 
-    for frame in range(1, delay + 1):
+    # Prime only the agreed lead. Further frames are released as the other
+    # emulator confirms that it is still advancing.
+    published = max_lead
+    for frame in range(1, published + 1):
         write_pair(pine, frame, NEUTRAL, NEUTRAL)
     pine.batch([("w", MODE, 1, 4), ("w", HOLD, 0, 4)])
     try:
@@ -113,15 +119,32 @@ def play(conn, pine, guest, cancelled, on_connected=None):
             if time.monotonic() - last_receive > 12:
                 raise TimeoutError("Se agotó la espera de entradas del otro PC.")
 
-            for frame in range(paired_frame + 1, min(local_frame, remote_frame) + 1):
-                local = local_inputs.pop(frame)
-                remote = remote_inputs.pop(frame)
-                p1, p2 = (remote, local) if guest else (local, remote)
-                write_pair(pine, frame + delay, p1, p2)
-                paired_frame = frame
+            available = min(remote_frame + max_lead, min(local_frame, remote_frame) + delay)
+            for frame in range(published + 1, available + 1):
+                if frame <= delay:
+                    p1 = p2 = NEUTRAL
+                else:
+                    local = local_inputs.pop(frame - delay)
+                    remote = remote_inputs.pop(frame - delay)
+                    p1, p2 = (remote, local) if guest else (local, remote)
+                write_pair(pine, frame, p1, p2)
+                published = frame
+
+            now = time.monotonic()
+            if captured <= published:
+                waiting_since = None
+            elif waiting_since is None:
+                waiting_since = now
+            is_waiting = waiting_since is not None and now - waiting_since >= 0.08
+            if on_waiting is not None and is_waiting != waiting:
+                on_waiting(is_waiting)
+            waiting = is_waiting
     finally:
         try:
             if pine.game_crc().upper() == f"{CRC:08X}" and pine.read(SIGNATURE, 4) == SIGNATURE_WORD:
+                if not cancelled.is_set():
+                    # A failed link must not silently turn into an offline match.
+                    pine.write(HOLD, 1)
                 pine.write(MODE, 0)
         except (OSError, PineError):
             pass
