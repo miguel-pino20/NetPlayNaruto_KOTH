@@ -378,14 +378,12 @@ en la pantalla de victoria de P1, lo mismo con P2, y `scoreboard.py diff --start
 luego rellena `detector` (`result_addr`, `p1_value`, `p2_value`, `draw_value`). El endpoint de Django
 (`outputs.django.path`) tambien debe existir en el servidor: no esta en este repositorio.
 
-## Prueba de Accel 2 en otro PC
+## Prueba de sincronización de Accel 2 en dos PCs
 
-La rama `accel2/zerotier-probe` incluye una prueba local del enganche de mandos para **SLPS-25837**, CRC **76DC0E3B**. El estado `accel2-pad-probe-hold.p2s` está en `private/accel2-probe/` de [Tourney en main](https://github.com/miguel-pino20/Tourney/tree/main/private/accel2-probe).
+La rama `accel2/zerotier-probe` sincroniza los mandos de **SLPS-25837**, CRC **76DC0E3B**, por ZeroTier. El estado `accel2-lockstep-test.p2s` se descarga desde [Django Tourney](https://narutimateonline.servegame.com/descargas/accel2/sincronizacion/).
 
-1. Abre esa versión de Accel 2 en PCSX2 con PINE habilitado en el puerto 28011 y carga el archivo de estado. La lectura de los mandos queda detenida al cargar.
-2. Desde la carpeta de Netplay, ejecuta `python check_accel2_pad_probe.py` para verificar el juego y el estado cargado.
-3. Ejecuta `python check_accel2_pad_probe.py --release` para liberar la espera y comprobar que los contadores de P1 y P2 avanzan. Para repetir, vuelve a cargar el estado.
+1. En ambos PCs, abre el Accel 2 modificado en PCSX2 y activa PINE en el puerto 28011. Selecciona **Jugar → Partida casual → ZeroTier → ACC2** en el launcher.
+2. En el anfitrión, pulsa **Probar ACC2 por ZeroTier**. En el invitado, usa **Conectar por IP** con la IP ZeroTier del anfitrión. La prueba usa TCP 47408.
+3. El launcher instala el mismo estado en una ranura de PCSX2 y espera al otro PC. Una vez conectados, el mando principal del anfitrión controla P1 y el mando principal del invitado controla P2. La prueba usa un retardo de ocho cuadros.
 
-Para comprobar la conexión entre dos PCs, abre Accel 2 en ambos emuladores y selecciona **Jugar → Partida casual → ZeroTier → ACC2**. En el anfitrión pulsa **Probar ACC2 por ZeroTier**. En el invitado usa **Conectar por IP** con la dirección ZeroTier del anfitrión. El launcher descarga el estado desde Tourney, verifica su integridad y lo carga en una ranura libre de PCSX2. La prueba usa TCP 47408. Cuando ambos PCs confirman el estado, cada emulador libera los mandos locales.
-
-La sincronización de mandos entre equipos y los nombres en pantalla siguen pendientes.
+Esta versión experimental sincroniza las entradas. Los nombres en pantalla y la verificación de desincronización del estado de juego siguen pendientes.

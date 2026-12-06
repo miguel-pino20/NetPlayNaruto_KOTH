@@ -2448,6 +2448,8 @@ class Launcher(tk.Tk):
         dialog.title(tr("acc2.host"))
         dialog.transient(self)
         cancelled = threading.Event()
+        connected = threading.Event()
+        finished_playing = threading.Event()
         dialog.bind("<Destroy>", lambda _event: cancelled.set(), add="+")
         status = tk.Label(dialog, bg=PANEL, fg=TEXT, wraplength=420, justify="left",
                           text=tr("acc2.install"))
@@ -2456,10 +2458,19 @@ class Launcher(tk.Tk):
         dialog.grab_set()
 
         def finished(_result, error):
-            status.configure(text=error or tr("acc2.ready"))
+            finished_playing.set()
+            status.configure(text=error or tr("acc2.ended"))
 
         def connect():
-            connect_peer(address, host_ip, int(cfg["pine_slot"]), cancelled)
+            connect_peer(address, host_ip, int(cfg["pine_slot"]), cancelled, connected)
+
+        def update_status():
+            if cancelled.is_set() or finished_playing.is_set():
+                return
+            if connected.is_set():
+                status.configure(text=tr("acc2.sync", player="P1" if role == "host" else "P2"))
+            else:
+                self.after(100, update_status)
 
         def installed(_result, error):
             if error is not None:
@@ -2468,6 +2479,7 @@ class Launcher(tk.Tk):
             status.configure(text=tr("acc2.wait_host" if role == "host" else "acc2.wait_guest",
                                      addr=host_ip or address, port=PROBE_PORT))
             self._window_task(dialog, connect, finished)
+            update_status()
 
         def install():
             prepare_probe(cfg["state_dir"], core.DATA_DIR / "accel2", int(cfg["pine_slot"]),

@@ -10,7 +10,7 @@ import sys
 import venv
 
 ROOT = Path(__file__).resolve().parent.parent
-MODULES = ("appdata check_accel2_pad_probe patch_accel2_pad_probe core_link discord_auth hill i18n koth_client launcher launcher_account "
+MODULES = ("appdata accel2_lockstep build_accel2_sync_state check_accel2_pad_probe patch_accel2_pad_probe core_link discord_auth hill i18n koth_client launcher launcher_account "
            "launcher_avatar launcher_core launcher_koth launcher_tournaments launcher_theme lockstep netlink netplay "
            "node pine pvp_restart release_info rooms scoreboard simgame spectator statesync updater wire zerotier_networks").split()
 

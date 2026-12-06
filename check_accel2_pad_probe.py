@@ -13,16 +13,18 @@ from urllib.request import HTTPSHandler, Request, build_opener
 from discord_auth import NoRedirect, UA, ssl_context
 from koth_client import DEFAULT_URL
 
-from patch_accel2_pad_probe import COUNTERS, HOLD, PAD_CALL, PROBE_BASE, SIGNATURE
+from accel2_lockstep import play
+from build_accel2_sync_state import FRAME, HOLD, SIGNATURE, SIGNATURE_WORD
+from patch_accel2_pad_probe import PAD_CALL, PROBE_BASE
 from pine import Pine, PineError
 from rooms import uses_interface
 
 
 PROBE_PORT = 47408
-GREETING = b"ACC2-PAD-PROBE 76DC0E3B\n"
-STATE_NAME = "accel2-pad-probe-hold.p2s"
-STATE_SIZE = 9835425
-STATE_SHA256 = "a878dfd2eb8bc4ec43187d1dc47469b121a5fa2e960cf36ecafb43df1db5bdd3"
+GREETING = b"ACC2-LOCKSTEP-1 76DC0E3B\n"
+STATE_NAME = "accel2-lockstep-test.p2s"
+STATE_SIZE = 9835562
+STATE_SHA256 = "2c466bf1dbc7d60441b06651fe81a6b7c6fb975f088c3dfcbc194c89a3fb5bd2"
 
 
 def validate_game(pine):
@@ -33,8 +35,8 @@ def validate_game(pine):
 def validate_probe(pine):
     validate_game(pine)
     signature, call = pine.batch([("r", SIGNATURE, 4), ("r", PAD_CALL, 4)])
-    if signature != int.from_bytes(b"NP2T", "little") or call != 0x0C000000 | (PROBE_BASE >> 2):
-        raise PineError("Carga el estado experimental accel2-pad-probe-hold.p2s.")
+    if signature != SIGNATURE_WORD or call != 0x0C000000 | (PROBE_BASE >> 2):
+        raise PineError("Carga el estado experimental accel2-lockstep-test.p2s.")
 
     return pine.read(HOLD, 4) == 1
 
@@ -54,7 +56,7 @@ def download_probe_state(cache_dir):
     if is_probe_state(state):
         return state
 
-    request = Request(f"{DEFAULT_URL}/descargas/accel2/prueba/", headers={"User-Agent": UA})
+    request = Request(f"{DEFAULT_URL}/descargas/accel2/sincronizacion/", headers={"User-Agent": UA})
     opener = build_opener(NoRedirect(), HTTPSHandler(context=ssl_context()))
     with opener.open(request, timeout=20) as response:
         data = response.read(STATE_SIZE + 1)
@@ -130,24 +132,14 @@ def prepare_probe(state_dir, cache_dir, pine_slot, preferred_slot, cancelled):
 
 def check(pine, release):
     held = validate_probe(pine)
-    count_ops = [("r", address, 4) for address in (COUNTERS, COUNTERS + 4)]
-    before = pine.batch(count_ops)
-    print(f"Estado validado. Espera activa: {'sí' if held else 'no'}. Lecturas P1/P2: {before}.")
-    if not release:
-        return
-    if held:
+    before = pine.read(FRAME, 4)
+    print(f"Estado validado. Espera activa: {'sí' if held else 'no'}. Último cuadro sincronizado: {before}.")
+    if release and held:
         pine.write(HOLD, 0)
-    deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
-        time.sleep(0.05)
-        current = pine.batch(count_ops)
-        if all(old != new for old, new in zip(before, current)):
-            print(f"Se reanudó la lectura de los dos mandos. Lecturas P1/P2: {current}.")
-            return
-    raise PineError("No se observó actividad en ambos mandos. Comprueba que PCSX2 siga en ejecución.")
+        print("Espera liberada para jugar en local.")
 
 
-def connect_peer(address, peer, slot, cancelled):
+def connect_peer(address, peer, slot, cancelled, connected=None):
     """Release a held probe only after the other PC confirms its own held probe."""
     pine = Pine(slot=slot, timeout=3)
     try:
@@ -158,7 +150,10 @@ def connect_peer(address, peer, slot, cancelled):
             if not uses_interface(peer, address):
                 raise ValueError("La IP del anfitrión no usa la interfaz ZeroTier seleccionada.")
             with socket.create_connection((peer, PROBE_PORT), timeout=3, source_address=(address, 0)) as conn:
-                exchange(conn, pine, cancelled)
+                if exchange(conn, pine, cancelled):
+                    play(conn, pine, True, cancelled, connected)
+                elif not cancelled.is_set():
+                    raise PineError("El anfitrión no confirmó el estado de sincronización de ACC2.")
         else:
             with socket.create_server((address, PROBE_PORT)) as listener:
                 listener.settimeout(0.25)
@@ -171,14 +166,12 @@ def connect_peer(address, peer, slot, cancelled):
                         if not uses_interface(remote_address, address):
                             continue
                         try:
-                            if exchange(conn, pine, cancelled):
-                                break
+                            ready = exchange(conn, pine, cancelled)
                         except OSError:
-                            if cancelled.is_set():
-                                break
                             continue
-        if not cancelled.is_set() and pine.read(HOLD, 4) != 0:
-            raise PineError("El otro PC no confirmó el estado de prueba de ACC2.")
+                        if ready:
+                            play(conn, pine, False, cancelled, connected)
+                            return
     finally:
         pine.close()
 
@@ -193,7 +186,6 @@ def exchange(conn, pine, cancelled):
         return False
     if not validate_probe(pine):
         raise PineError("El estado de prueba ya no está detenido.")
-    pine.write(HOLD, 0)
     return True
 
 

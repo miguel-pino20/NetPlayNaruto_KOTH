@@ -1,0 +1,74 @@
+"""Build the ACC2 lockstep test state from the original PCSX2 save."""
+
+import argparse
+from pathlib import Path
+from struct import pack, pack_into
+import subprocess
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+from patch_accel2_pad_probe import PAD_CALL, PAD_READER, PROBE_BASE
+
+
+CRC = 0x76DC0E3B
+SIGNATURE = PROBE_BASE + 0x200
+MODE = PROBE_BASE + 0x204
+HOLD = PROBE_BASE + 0x208
+FRAME = PROBE_BASE + 0x20C
+AGREED = PROBE_BASE + 0x400
+CAPTURED = PROBE_BASE + 0x1400
+SIGNATURE_WORD = int.from_bytes(b"NP2L", "little")
+MEMORY = "eeMemory.bin"
+
+
+def assemble():
+    source = Path(__file__).with_name("accel2_netpad.s")
+    with TemporaryDirectory() as folder:
+        obj = Path(folder) / "netpad.o"
+        text = Path(folder) / "netpad.bin"
+        subprocess.run(["clang", "--target=mipsel-none-elf", "-march=mips3", "-mabi=32",
+                        "-c", str(source), "-o", str(obj)], check=True)
+        subprocess.run(["llvm-objcopy", f"--dump-section=.text={text}", str(obj)], check=True)
+        return text.read_bytes()
+
+
+def build_state(source, destination, payload):
+    if len(payload) > SIGNATURE - PROBE_BASE:
+        raise ValueError("El código de ACC2 supera el espacio reservado.")
+    with ZipFile(source) as original:
+        internal = original.read("PCSX2 Internal Structures.dat")
+        if pack("<I", CRC) not in internal or b"SLPS_258.37" not in internal:
+            raise ValueError("El estado debe corresponder a SLPS-25837, CRC 76DC0E3B.")
+        memory = bytearray(original.read(MEMORY))
+        original_call = pack("<I", 0x0C000000 | (PAD_READER >> 2))
+        if (memory[PAD_CALL:PAD_CALL + 4] != original_call
+                or any(memory[PROBE_BASE:CAPTURED + 32 * 64])):
+            raise ValueError("El estado contiene un enganche distinto o usa la memoria reservada.")
+        memory[PROBE_BASE:PROBE_BASE + len(payload)] = payload
+        pack_into("<I", memory, PAD_CALL, 0x0C000000 | (PROBE_BASE >> 2))
+        pack_into("<I", memory, SIGNATURE, SIGNATURE_WORD)
+        pack_into("<I", memory, HOLD, 1)
+        with destination.open("xb") as output:
+            try:
+                with ZipFile(output, "w") as patched:
+                    for entry in original.infolist():
+                        patched.writestr(entry, memory if entry.filename == MEMORY else original.read(entry))
+            except Exception:
+                output.close()
+                destination.unlink()
+                raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    try:
+        build_state(args.source, args.destination, assemble())
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()
