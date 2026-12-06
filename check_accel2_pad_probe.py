@@ -1,8 +1,17 @@
 """Check the Accel 2 experimental state in PCSX2 and optionally release it."""
 
 import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
 import socket
+import tempfile
 import time
+from urllib.request import HTTPSHandler, Request, build_opener
+
+from discord_auth import NoRedirect, UA, ssl_context
+from koth_client import DEFAULT_URL
 
 from patch_accel2_pad_probe import COUNTERS, HOLD, PAD_CALL, PROBE_BASE, SIGNATURE
 from pine import Pine, PineError
@@ -11,16 +20,112 @@ from rooms import uses_interface
 
 PROBE_PORT = 47408
 GREETING = b"ACC2-PAD-PROBE 76DC0E3B\n"
+STATE_NAME = "accel2-pad-probe-hold.p2s"
+STATE_SIZE = 9835425
+STATE_SHA256 = "a878dfd2eb8bc4ec43187d1dc47469b121a5fa2e960cf36ecafb43df1db5bdd3"
+
+
+def validate_game(pine):
+    if pine.game_id() != "SLPS-25837" or pine.game_crc().upper() != "76DC0E3B":
+        raise PineError("Abre Accel 2 SLPS-25837 con CRC 76DC0E3B.")
 
 
 def validate_probe(pine):
-    if pine.game_id() != "SLPS-25837" or pine.game_crc().upper() != "76DC0E3B":
-        raise PineError("Abre Accel 2 SLPS-25837 con CRC 76DC0E3B.")
+    validate_game(pine)
     signature, call = pine.batch([("r", SIGNATURE, 4), ("r", PAD_CALL, 4)])
     if signature != int.from_bytes(b"NP2T", "little") or call != 0x0C000000 | (PROBE_BASE >> 2):
         raise PineError("Carga el estado experimental accel2-pad-probe-hold.p2s.")
 
     return pine.read(HOLD, 4) == 1
+
+
+def is_probe_state(path):
+    try:
+        if path.stat().st_size == STATE_SIZE:
+            return hashlib.sha256(path.read_bytes()).hexdigest() == STATE_SHA256
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def download_probe_state(cache_dir):
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    state = cache_dir / STATE_NAME
+    if is_probe_state(state):
+        return state
+
+    request = Request(f"{DEFAULT_URL}/descargas/accel2/prueba/", headers={"User-Agent": UA})
+    opener = build_opener(NoRedirect(), HTTPSHandler(context=ssl_context()))
+    with opener.open(request, timeout=20) as response:
+        data = response.read(STATE_SIZE + 1)
+    if len(data) != STATE_SIZE or hashlib.sha256(data).hexdigest() != STATE_SHA256:
+        raise ValueError("El estado de ACC2 descargado no coincide con el estado de prueba publicado.")
+
+    with tempfile.NamedTemporaryFile(dir=cache_dir, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(data)
+            output.close()
+            temporary.replace(state)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return state
+
+
+def install_probe_slot(state, directory, preferred_slot):
+    slots = [preferred_slot, *(slot for slot in range(1, 11) if slot != preferred_slot)]
+    destinations = [(slot, directory / f"SLPS-25837 (76DC0E3B).{slot:02d}.p2s") for slot in slots]
+    for slot, target in destinations:
+        if is_probe_state(target):
+            return slot
+
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            with state.open("rb") as source:
+                shutil.copyfileobj(source, output)
+            output.close()
+            for slot, target in destinations:
+                try:
+                    # Publish the complete file without replacing a user's state.
+                    os.link(temporary, target)
+                except FileExistsError:
+                    continue
+                return slot
+        finally:
+            temporary.unlink(missing_ok=True)
+    raise ValueError("No quedan ranuras libres para instalar el estado de ACC2.")
+
+
+def prepare_probe(state_dir, cache_dir, pine_slot, preferred_slot, cancelled):
+    pine = Pine(slot=pine_slot, timeout=3)
+    try:
+        pine.connect()
+        validate_game(pine)
+        state = download_probe_state(Path(cache_dir))
+        if cancelled.is_set():
+            return
+        validate_game(pine)
+        slot = install_probe_slot(state, Path(state_dir), preferred_slot)
+        if cancelled.is_set():
+            return
+        pine.load_state(slot)
+        # PCSX2 loads asynchronously. Allow it to apply the slot before checking.
+        if cancelled.wait(1):
+            return
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            if cancelled.is_set():
+                return
+            try:
+                if validate_probe(pine):
+                    return
+            except PineError:
+                pass
+            cancelled.wait(0.25)
+        raise PineError("PCSX2 no confirmó la carga del estado de prueba de ACC2.")
+    finally:
+        pine.close()
 
 
 def check(pine, release):

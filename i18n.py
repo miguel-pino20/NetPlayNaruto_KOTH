@@ -64,6 +64,7 @@ def tr(key: str, **kw) -> str:
 
 # chave: (english, portugues)
 STRINGS = {
+    'acc2.install': ('Installing the ACC2 test state in PCSX2…', 'Instalando o estado de teste de ACC2 no PCSX2…'),
     'acc2.host': ('Test ACC2 over ZeroTier', 'Testar ACC2 via ZeroTier'),
     'acc2.wait_host': ('Waiting for the other PC. On that PC, select ACC2 and connect to {addr}. TCP port {port}.', 'Aguardando o outro PC. Nesse PC, selecione ACC2 e conecte a {addr}. Porta TCP {port}.'),
     'acc2.wait_guest': ('Connecting to {addr} on TCP port {port}…', 'Conectando a {addr} na porta TCP {port}…'),
@@ -552,6 +553,7 @@ STRINGS.update({
 })
 
 SPANISH = {
+    'acc2.install': 'Instalando el estado de prueba de ACC2 en PCSX2…',
     'acc2.host': 'Probar ACC2 por ZeroTier',
     'acc2.wait_host': 'Esperando al otro PC. En ese PC, selecciona ACC2 y conéctate a {addr}. Puerto TCP {port}.',
     'acc2.wait_guest': 'Conectando con {addr} por el puerto TCP {port}…',

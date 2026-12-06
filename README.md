@@ -386,6 +386,6 @@ La rama `accel2/zerotier-probe` incluye una prueba local del enganche de mandos 
 2. Desde la carpeta de Netplay, ejecuta `python check_accel2_pad_probe.py` para verificar el juego y el estado cargado.
 3. Ejecuta `python check_accel2_pad_probe.py --release` para liberar la espera y comprobar que los contadores de P1 y P2 avanzan. Para repetir, vuelve a cargar el estado.
 
-Para comprobar la conexión entre dos PCs, carga el estado detenido en ambos y selecciona **Jugar → Partida casual → ZeroTier → ACC2**. En el anfitrión pulsa **Probar ACC2 por ZeroTier**. En el invitado usa **Conectar por IP** con la dirección ZeroTier del anfitrión. La prueba usa TCP 47408. Cuando ambos PCs confirman el estado, cada emulador libera los mandos locales.
+Para comprobar la conexión entre dos PCs, abre Accel 2 en ambos emuladores y selecciona **Jugar → Partida casual → ZeroTier → ACC2**. En el anfitrión pulsa **Probar ACC2 por ZeroTier**. En el invitado usa **Conectar por IP** con la dirección ZeroTier del anfitrión. El launcher descarga el estado desde Tourney, verifica su integridad y lo carga en una ranura libre de PCSX2. La prueba usa TCP 47408. Cuando ambos PCs confirman el estado, cada emulador libera los mandos locales.
 
 La sincronización de mandos entre equipos y los nombres en pantalla siguen pendientes.

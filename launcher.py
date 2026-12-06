@@ -2432,7 +2432,7 @@ class Launcher(tk.Tk):
     def _start_accel2_probe(self, role, host_ip):
         if role == "guest" and host_ip is None:
             return self._join_zerotier_ip()
-        from check_accel2_pad_probe import PROBE_PORT, connect_peer
+        from check_accel2_pad_probe import PROBE_PORT, connect_peer, prepare_probe
 
         address = self.v["zerotier_address"].get().strip()
         try:
@@ -2440,14 +2440,17 @@ class Launcher(tk.Tk):
         except ValueError as error:
             return messagebox.showerror(tr("zt.settings"), str(error), parent=self)
 
+        if not self._ensure_state_dir():
+            return
+        cfg = self.cfg()
+
         dialog = tk.Toplevel(self, bg=PANEL, padx=20, pady=16)
         dialog.title(tr("acc2.host"))
         dialog.transient(self)
         cancelled = threading.Event()
         dialog.bind("<Destroy>", lambda _event: cancelled.set(), add="+")
         status = tk.Label(dialog, bg=PANEL, fg=TEXT, wraplength=420, justify="left",
-                          text=tr("acc2.wait_host" if role == "host" else "acc2.wait_guest",
-                                  addr=host_ip or address, port=PROBE_PORT))
+                          text=tr("acc2.install"))
         status.pack(anchor="w", pady=(0, 12))
         PillButton(dialog, text=tr("nav.close_view"), command=dialog.destroy).pack(anchor="e")
         dialog.grab_set()
@@ -2456,9 +2459,21 @@ class Launcher(tk.Tk):
             status.configure(text=error or tr("acc2.ready"))
 
         def connect():
-            connect_peer(address, host_ip, int(core.FIXED["pine_slot"]), cancelled)
+            connect_peer(address, host_ip, int(cfg["pine_slot"]), cancelled)
 
-        self._window_task(dialog, connect, finished)
+        def installed(_result, error):
+            if error is not None:
+                status.configure(text=error)
+                return
+            status.configure(text=tr("acc2.wait_host" if role == "host" else "acc2.wait_guest",
+                                     addr=host_ip or address, port=PROBE_PORT))
+            self._window_task(dialog, connect, finished)
+
+        def install():
+            prepare_probe(cfg["state_dir"], core.DATA_DIR / "accel2", int(cfg["pine_slot"]),
+                          int(cfg["load_slot"]), cancelled)
+
+        self._window_task(dialog, install, installed)
 
     def start(self, role="host", *, host_ip=None):
         if self._koth_pending or self.backend.running or self._after_sync or self._after_allow:
