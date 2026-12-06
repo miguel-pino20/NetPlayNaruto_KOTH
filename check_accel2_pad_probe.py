@@ -21,7 +21,7 @@ from rooms import uses_interface
 
 
 PROBE_PORT = 47408
-GREETING = b"ACC2-LOCKSTEP-1 76DC0E3B\n"
+GREETING = b"ACC2-LOCKSTEP-2 76DC0E3B\n"
 STATE_NAME = "accel2-lockstep-test.p2s"
 STATE_SIZE = 9835562
 STATE_SHA256 = "2c466bf1dbc7d60441b06651fe81a6b7c6fb975f088c3dfcbc194c89a3fb5bd2"
@@ -139,7 +139,7 @@ def check(pine, release):
         print("Espera liberada para jugar en local.")
 
 
-def connect_peer(address, peer, slot, cancelled, connected=None):
+def connect_peer(address, peer, slot, cancelled, on_connected=None):
     """Release a held probe only after the other PC confirms its own held probe."""
     pine = Pine(slot=slot, timeout=3)
     try:
@@ -151,7 +151,7 @@ def connect_peer(address, peer, slot, cancelled, connected=None):
                 raise ValueError("La IP del anfitrión no usa la interfaz ZeroTier seleccionada.")
             with socket.create_connection((peer, PROBE_PORT), timeout=3, source_address=(address, 0)) as conn:
                 if exchange(conn, pine, cancelled):
-                    play(conn, pine, True, cancelled, connected)
+                    play(conn, pine, True, cancelled, on_connected)
                 elif not cancelled.is_set():
                     raise PineError("El anfitrión no confirmó el estado de sincronización de ACC2.")
         else:
@@ -170,7 +170,7 @@ def connect_peer(address, peer, slot, cancelled, connected=None):
                         except OSError:
                             continue
                         if ready:
-                            play(conn, pine, False, cancelled, connected)
+                            play(conn, pine, False, cancelled, on_connected)
                             return
     finally:
         pine.close()

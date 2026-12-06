@@ -2448,7 +2448,7 @@ class Launcher(tk.Tk):
         dialog.title(tr("acc2.host"))
         dialog.transient(self)
         cancelled = threading.Event()
-        connected = threading.Event()
+        connection_delay = queue.SimpleQueue()
         finished_playing = threading.Event()
         dialog.bind("<Destroy>", lambda _event: cancelled.set(), add="+")
         status = tk.Label(dialog, bg=PANEL, fg=TEXT, wraplength=420, justify="left",
@@ -2462,15 +2462,17 @@ class Launcher(tk.Tk):
             status.configure(text=error or tr("acc2.ended"))
 
         def connect():
-            connect_peer(address, host_ip, int(cfg["pine_slot"]), cancelled, connected)
+            connect_peer(address, host_ip, int(cfg["pine_slot"]), cancelled, connection_delay.put)
 
         def update_status():
             if cancelled.is_set() or finished_playing.is_set():
                 return
-            if connected.is_set():
-                status.configure(text=tr("acc2.sync", player="P1" if role == "host" else "P2"))
-            else:
+            try:
+                delay = connection_delay.get_nowait()
+            except queue.Empty:
                 self.after(100, update_status)
+                return
+            status.configure(text=tr("acc2.sync", player="P1" if role == "host" else "P2", delay=delay))
 
         def installed(_result, error):
             if error is not None:

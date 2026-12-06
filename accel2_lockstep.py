@@ -1,7 +1,9 @@
 """Exchange frame-tagged ACC2 controller input over an established ZeroTier TCP socket."""
 
+import math
 import select
 import socket
+from statistics import median
 from struct import Struct, unpack
 import time
 
@@ -9,7 +11,10 @@ from build_accel2_sync_state import AGREED, CAPTURED, CRC, FRAME, HOLD, MODE, SI
 from pine import PineError
 
 
-FRAME_DELAY = 8
+MIN_DELAY = 10
+MAX_DELAY = 24
+FRAME_MS = 1000 / 60
+PROBE_COUNT = 7
 RING_SIZE = 32
 PACKET = Struct("!I32s")
 NEUTRAL = bytes.fromhex("00 79 ff ff 7f 7f 7f 7f") + bytes(23) + b"\x5a"
@@ -30,19 +35,57 @@ def read_capture(pine, frame):
     return b"".join(word.to_bytes(4, "little") for word in words[1:])
 
 
-def play(conn, pine, guest, cancelled, connected=None):
+def select_delay(samples_ms):
+    peak = max(samples_ms)
+    variation = peak - median(samples_ms)
+    # Budget a full RTT plus headroom for scheduling and short bursts.
+    frames = math.ceil((peak + variation) / FRAME_MS) + 4
+    return max(MIN_DELAY, min(MAX_DELAY, frames))
+
+
+def negotiate_delay(conn, guest):
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    if guest:
+        for _ in range(PROBE_COUNT):
+            token = conn.recv(1)
+            if token != b"P":
+                raise ConnectionError("El anfitrión interrumpió la medición de latencia de ACC2.")
+            conn.sendall(token)
+        answer = conn.recv(1)
+        if not answer or not MIN_DELAY <= answer[0] <= MAX_DELAY:
+            raise ValueError("El anfitrión no envió un delay válido para ACC2.")
+        conn.sendall(b"R")
+        return answer[0]
+
+    samples = []
+    for _ in range(PROBE_COUNT):
+        start = time.monotonic()
+        conn.sendall(b"P")
+        if conn.recv(1) != b"P":
+            raise ConnectionError("El invitado interrumpió la medición de latencia de ACC2.")
+        samples.append((time.monotonic() - start) * 1000)
+    delay = select_delay(samples)
+    conn.sendall(bytes([delay]))
+    if conn.recv(1) != b"R":
+        raise ConnectionError("El invitado no confirmó el delay de ACC2.")
+    return delay
+
+
+def play(conn, pine, guest, cancelled, on_connected=None):
+    delay = negotiate_delay(conn, guest)
+    if cancelled.is_set():
+        return
     local_inputs, remote_inputs = {}, {}
     local_frame = remote_frame = paired_frame = 0
     incoming = bytearray()
     last_receive = time.monotonic()
-    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
-    for frame in range(1, FRAME_DELAY + 1):
+    for frame in range(1, delay + 1):
         write_pair(pine, frame, NEUTRAL, NEUTRAL)
     pine.batch([("w", MODE, 1, 4), ("w", HOLD, 0, 4)])
     try:
-        if connected is not None:
-            connected.set()
+        if on_connected is not None:
+            on_connected(delay)
         while not cancelled.is_set():
             captured = pine.read(FRAME, 4)
             if captured < local_frame or captured - local_frame >= RING_SIZE:
@@ -74,7 +117,7 @@ def play(conn, pine, guest, cancelled, connected=None):
                 local = local_inputs.pop(frame)
                 remote = remote_inputs.pop(frame)
                 p1, p2 = (remote, local) if guest else (local, remote)
-                write_pair(pine, frame + FRAME_DELAY, p1, p2)
+                write_pair(pine, frame + delay, p1, p2)
                 paired_frame = frame
     finally:
         try:
