@@ -22,10 +22,10 @@ MIN_DELAY = 10
 MAX_DELAY = 24
 FRAME_MS = 1000 / 60
 PROBE_COUNT = 7
-PROTOCOL_VERSION = 6
+PROTOCOL_VERSION = 7
 RING_SIZE = 32
 CHECK_INTERVAL = 30
-PACKET = Struct("!I32s4I")
+PACKET = Struct("!I32s4IB")
 START_INFO = Struct(f"!8sB{PROBE_COUNT}H")
 NEUTRAL = bytes.fromhex("00 79 ff ff 7f 7f 7f 7f") + bytes(23) + b"\x5a"
 # The Accel 2 rand routine reads this context pointer and the state at +0xa8.
@@ -76,19 +76,19 @@ class MatchLog:
                    input_sha256=self.inputs.hexdigest(), **details)
 
 
-def write_pair(pine, frame, p1, p2):
+def write_pair(pine, frame, p1, p2, tick_clock):
     address = AGREED + (frame % RING_SIZE) * 128
     words = unpack("<16I", p1 + p2)
     writes = [("w", address + 4 + index * 4, word, 4) for index, word in enumerate(words)]
-    pine.batch([*writes, ("w", address, frame, 4)])
+    pine.batch([*writes, ("w", address + 68, int(tick_clock), 4), ("w", address, frame, 4)])
 
 
 def read_capture(pine, frame):
     address = CAPTURED + (frame % RING_SIZE) * 64
-    words = pine.batch([("r", address + index * 4, 4) for index in range(13)])
+    words = pine.batch([("r", address + index * 4, 4) for index in range(14)])
     if words[0] != frame:
         raise PineError("ACC2 perdió una captura de mandos. Vuelve a iniciar la prueba.")
-    return b"".join(word.to_bytes(4, "little") for word in words[1:9]), tuple(words[9:])
+    return b"".join(word.to_bytes(4, "little") for word in words[1:9]), tuple(words[9:13]), words[13]
 
 
 def state_details(sample):
@@ -160,7 +160,7 @@ def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None, *,
         if log is not None:
             log.event("start", session=session, role=role, utc=datetime.now(timezone.utc).isoformat(),
                       protocol=PROTOCOL_VERSION, crc=f"{CRC:08X}", delay=delay,
-                      max_lead=delay // 2, rtt_ms=samples)
+                      max_lead=0, rtt_ms=samples)
             if on_log is not None:
                 on_log(log.path)
         run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, log, mark_requested)
@@ -177,8 +177,8 @@ def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None, *,
 
 
 def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, log, mark_requested):
-    max_lead = delay // 2
     local_inputs, remote_inputs = {}, {}
+    local_clock, remote_clock = {}, {}
     local_frame = remote_frame = 0
     checkpoint = 1
     local_check = remote_check = None
@@ -207,11 +207,12 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
             if captured < local_frame or captured - local_frame >= RING_SIZE:
                 raise PineError("El estado de ACC2 cambió durante la partida.")
             for frame in range(local_frame + 1, captured + 1):
-                controls, state = read_capture(pine, frame)
+                controls, state, tick_clock = read_capture(pine, frame)
                 local_inputs[frame] = controls
+                local_clock[frame] = tick_clock
                 if frame == checkpoint:
                     local_check = state
-                conn.sendall(PACKET.pack(frame, controls, *state))
+                conn.sendall(PACKET.pack(frame, controls, *state, tick_clock))
             local_frame = captured
 
             readable, _, _ = select.select([conn], [], [], 0.002)
@@ -222,16 +223,17 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 incoming.extend(data)
                 last_receive = time.monotonic()
                 while len(incoming) >= PACKET.size:
-                    frame, controls, *state = PACKET.unpack_from(incoming)
+                    frame, controls, *state, tick_clock = PACKET.unpack_from(incoming)
                     del incoming[:PACKET.size]
                     if frame == 0:
                         if controls != checkpoint.to_bytes(32, "big") or peer_recovery is not None:
                             raise ValueError("Confirmación de reloj fuera de orden en ACC2.")
                         peer_recovery = tuple(state)
                         continue
-                    if frame != remote_frame + 1 or frame > local_frame + RING_SIZE:
+                    if frame != remote_frame + 1 or frame > local_frame + RING_SIZE or tick_clock not in (0, 1):
                         raise ValueError("El otro PC envió un cuadro fuera de orden.")
                     remote_inputs[frame] = controls
+                    remote_clock[frame] = tick_clock
                     remote_frame = frame
                     if frame == checkpoint:
                         remote_check = tuple(state)
@@ -254,7 +256,7 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                             pine.batch([("w", addr, value, 4) for addr, value in zip(addresses, recovery[:2])])
                             if tuple(pine.batch([("r", addr, 4) for addr in addresses])) != recovery[:2]:
                                 raise PineError("No se pudo verificar el reloj corregido de ACC2.")
-                        conn.sendall(PACKET.pack(0, checkpoint.to_bytes(32, "big"), *recovery))
+                        conn.sendall(PACKET.pack(0, checkpoint.to_bytes(32, "big"), *recovery, 0))
                     if peer_recovery is None:
                         continue
                     if peer_recovery != recovery:
@@ -272,7 +274,7 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 local_check = remote_check = None
                 recovery = peer_recovery = None
 
-            available = min(remote_frame + max_lead, min(local_frame, remote_frame) + delay, checkpoint - 1)
+            available = min(local_frame, remote_frame, checkpoint - 1)
             for frame in range(published + 1, available + 1):
                 if frame <= delay:
                     p1 = p2 = NEUTRAL
@@ -280,7 +282,9 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                     local = local_inputs.pop(frame - delay)
                     remote = remote_inputs.pop(frame - delay)
                     p1, p2 = (remote, local) if guest else (local, remote)
-                write_pair(pine, frame, p1, p2)
+                local_tick = local_clock.pop(frame)
+                remote_tick = remote_clock.pop(frame)
+                write_pair(pine, frame, p1, p2, local_tick and remote_tick)
                 published = frame
                 if log is not None:
                     log.pair(frame, p1, p2)

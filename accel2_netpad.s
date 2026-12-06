@@ -53,6 +53,9 @@ capture_word:
     sw      $t7, 4($t5)
     sw      $zero, 8($t5)
     sw      $zero, 12($t5)
+    lw      $t7, 0x210($t0)
+    sw      $t7, 16($t5)
+    sw      $zero, 0x210($t0)
     lui     $t6, 0x40
     lw      $t7, -0x50a8($t6)
     lui     $t6, 0x10
@@ -87,6 +90,20 @@ wait_agreed:
     bne     $t7, $t4, wait_agreed
     nop
     sync
+    lw      $t7, 8($sp)
+    bne     $t7, $zero, copy_agreed
+    lw      $t7, 68($t5)
+    beq     $t7, $zero, copy_agreed
+    nop
+    # Only port 0 advances the native countdown, after both peers agree.
+    sw      $t5, 16($sp)
+    lui     $a0, 0x6b
+    jal     0x1eba80
+    addiu   $a0, $a0, 0x28d0
+    lw      $t5, 16($sp)
+    lw      $t3, 12($sp)
+    addiu   $t6, $zero, 4
+copy_agreed:
     addu    $t5, $t5, $t6
     addiu   $t8, $t5, 32
 apply_word:
@@ -103,3 +120,23 @@ done:
     ld      $ra, 0($sp)
     jr      $ra
     addiu   $sp, $sp, 32
+
+    # The original clock call site is redirected here. While online, record
+    # eligibility for the next pad barrier. Offline retains the native call.
+    .org 0x1c0
+clock_request:
+    lui     $t0, 0xa1
+    lw      $t1, 0x204($t0)
+    beq     $t1, $zero, offline_clock
+    lbu     $t1, 0($a0)
+    andi    $t1, $t1, 7
+    addiu   $t2, $zero, 2
+    bne     $t1, $t2, clock_done
+    addiu   $t1, $zero, 1
+    sw      $t1, 0x210($t0)
+clock_done:
+    jr      $ra
+    nop
+offline_clock:
+    j       0x1eba80
+    nop

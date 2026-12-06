@@ -14,7 +14,7 @@ from discord_auth import NoRedirect, UA, ssl_context
 from koth_client import DEFAULT_URL
 
 from accel2_lockstep import PROTOCOL_VERSION, play, receive_exact
-from build_accel2_sync_state import FRAME, HOLD, MODE, SIGNATURE, SIGNATURE_WORD
+from build_accel2_sync_state import CLOCK_CALL, CLOCK_HOOK, FRAME, HOLD, MODE, SIGNATURE, SIGNATURE_WORD
 from patch_accel2_pad_probe import PAD_CALL, PROBE_BASE
 from pine import Pine, PineError
 from rooms import uses_interface
@@ -22,9 +22,9 @@ from rooms import uses_interface
 
 PROBE_PORT = 47408
 GREETING = f"ACC2-LOCKSTEP-{PROTOCOL_VERSION} 76DC0E3B\n".encode("ascii")
-STATE_NAME = "accel2-checkpoint-test.p2s"
-STATE_SIZE = 9835652
-STATE_SHA256 = "41d54698d2609b4e9b74cf3d9c48dcf8d9bde55ec2812d82941a9f53298950a0"
+STATE_NAME = "accel2-clock-sync-test.p2s"
+STATE_SIZE = 9835732
+STATE_SHA256 = "fd16d9fa73a8b7d4e2ef7c61223eeca1f86420df66919ca66134a9d499ed29c4"
 
 
 def validate_game(pine):
@@ -34,9 +34,10 @@ def validate_game(pine):
 
 def validate_probe(pine):
     validate_game(pine)
-    signature, call = pine.batch([("r", SIGNATURE, 4), ("r", PAD_CALL, 4)])
-    if signature != SIGNATURE_WORD or call != 0x0C000000 | (PROBE_BASE >> 2):
-        raise PineError("Carga el estado experimental accel2-checkpoint-test.p2s.")
+    signature, call, clock_call = pine.batch([("r", addr, 4) for addr in (SIGNATURE, PAD_CALL, CLOCK_CALL)])
+    if (signature != SIGNATURE_WORD or call != (0x0C000000 | (PROBE_BASE >> 2))
+            or clock_call != (0x0C000000 | (CLOCK_HOOK >> 2))):
+        raise PineError("Carga el estado experimental accel2-clock-sync-test.p2s.")
 
     return pine.read(HOLD, 4) == 1
 
@@ -56,7 +57,7 @@ def download_probe_state(cache_dir):
     if is_probe_state(state):
         return state
 
-    request = Request(f"{DEFAULT_URL}/descargas/accel2/punto-de-control/", headers={"User-Agent": UA})
+    request = Request(f"{DEFAULT_URL}/descargas/accel2/reloj-sincronizado/", headers={"User-Agent": UA})
     opener = build_opener(NoRedirect(), HTTPSHandler(context=ssl_context()))
     with opener.open(request, timeout=20) as response:
         data = response.read(STATE_SIZE + 1)

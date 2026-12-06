@@ -17,7 +17,10 @@ HOLD = PROBE_BASE + 0x208
 FRAME = PROBE_BASE + 0x20C
 AGREED = PROBE_BASE + 0x400
 CAPTURED = PROBE_BASE + 0x1400
-SIGNATURE_WORD = int.from_bytes(b"NP2C", "little")
+SIGNATURE_WORD = int.from_bytes(b"NP2D", "little")
+CLOCK_CALL = 0x1F11B8
+CLOCK_ROUTINE = 0x1EBA80
+CLOCK_HOOK = PROBE_BASE + 0x1C0
 MEMORY = "eeMemory.bin"
 
 
@@ -41,11 +44,14 @@ def build_state(source, destination, payload):
             raise ValueError("El estado debe corresponder a SLPS-25837, CRC 76DC0E3B.")
         memory = bytearray(original.read(MEMORY))
         original_call = pack("<I", 0x0C000000 | (PAD_READER >> 2))
+        original_clock = pack("<I", 0x0C000000 | (CLOCK_ROUTINE >> 2))
         if (memory[PAD_CALL:PAD_CALL + 4] != original_call
+                or memory[CLOCK_CALL:CLOCK_CALL + 4] != original_clock
                 or any(memory[PROBE_BASE:CAPTURED + 32 * 64])):
             raise ValueError("El estado contiene un enganche distinto o usa la memoria reservada.")
         memory[PROBE_BASE:PROBE_BASE + len(payload)] = payload
         pack_into("<I", memory, PAD_CALL, 0x0C000000 | (PROBE_BASE >> 2))
+        pack_into("<I", memory, CLOCK_CALL, 0x0C000000 | (CLOCK_HOOK >> 2))
         pack_into("<I", memory, SIGNATURE, SIGNATURE_WORD)
         pack_into("<I", memory, HOLD, 1)
         with destination.open("xb") as output:
