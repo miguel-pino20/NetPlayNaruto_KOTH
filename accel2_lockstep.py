@@ -22,7 +22,7 @@ MIN_DELAY = 10
 MAX_DELAY = 24
 FRAME_MS = 1000 / 60
 PROBE_COUNT = 7
-PROTOCOL_VERSION = 8
+PROTOCOL_VERSION = 9
 RING_SIZE = 32
 CHECK_INTERVAL = 30
 PACKET = Struct("!I32s4IB")
@@ -178,8 +178,9 @@ def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None, *,
 
 def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, log, mark_requested):
     local_inputs, remote_inputs = {}, {}
-    local_clock, remote_clock = {}, {}
+    local_samples, remote_samples = {}, {}
     local_trace, remote_trace = deque(maxlen=120), deque(maxlen=120)
+    battle_started = False
     local_frame = remote_frame = 0
     checkpoint = 1
     local_check = remote_check = None
@@ -210,7 +211,7 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
             for frame in range(local_frame + 1, captured + 1):
                 controls, state, tick_clock = read_capture(pine, frame)
                 local_inputs[frame] = controls
-                local_clock[frame] = tick_clock
+                local_samples[frame] = (state, tick_clock)
                 if log is not None:
                     local_trace.append((frame, state, tick_clock))
                 if frame == checkpoint:
@@ -236,7 +237,7 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                     if frame != remote_frame + 1 or frame > local_frame + RING_SIZE or tick_clock not in (0, 1):
                         raise ValueError("El otro PC envió un cuadro fuera de orden.")
                     remote_inputs[frame] = controls
-                    remote_clock[frame] = tick_clock
+                    remote_samples[frame] = (tuple(state), tick_clock)
                     if log is not None:
                         remote_trace.append((frame, tuple(state), tick_clock))
                     remote_frame = frame
@@ -295,8 +296,20 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                     local = local_inputs.pop(frame - delay)
                     remote = remote_inputs.pop(frame - delay)
                     p1, p2 = (remote, local) if guest else (local, remote)
-                local_tick = local_clock.pop(frame)
-                remote_tick = remote_clock.pop(frame)
+                local_state, local_tick = local_samples.pop(frame)
+                remote_state, remote_tick = remote_samples.pop(frame)
+                # ACC2 initializes the countdown during its battle transition.
+                # Both samples are captured before the emulator applies this frame.
+                if not battle_started and (local_state[0] or remote_state[0]):
+                    if local_state != remote_state:
+                        desynced = True
+                        if log is not None:
+                            log.event("battle_start_mismatch", frame=frame,
+                                      local=state_details(local_state), remote=state_details(remote_state))
+                        raise DesyncError(f"El inicio del combate de ACC2 no coincide en el cuadro {frame}.")
+                    if log is not None:
+                        log.event("battle_start", frame=frame, **state_details(local_state))
+                    battle_started = True
                 write_pair(pine, frame, p1, p2, local_tick and remote_tick)
                 published = frame
                 if log is not None:
