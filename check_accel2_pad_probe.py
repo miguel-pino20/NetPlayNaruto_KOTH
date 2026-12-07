@@ -23,6 +23,7 @@ from rooms import uses_interface
 PROBE_PORT = 47408
 GREETING = f"ACC2-LOCKSTEP-{PROTOCOL_VERSION} 76DC0E3B\n".encode("ascii")
 STATE_NAME = "accel2-clock-sync-v2-test.p2s"
+RELOAD_MARKER = PROBE_BASE + 0x214  # Unused and zero in the installed state.
 STATE_SIZE = 9835729
 STATE_SHA256 = "da5abebf88f5252eb28f3a860d1b9191bf871f3c56eee53db80c1de2e66501ce"
 
@@ -122,7 +123,7 @@ def prepare_probe(state_dir, cache_dir, pine_slot, preferred_slot, cancelled):
                 return
             try:
                 if validate_probe(pine):
-                    return
+                    return slot
             except PineError:
                 pass
             cancelled.wait(0.25)
@@ -141,7 +142,7 @@ def check(pine, release):
 
 
 def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=None, *,
-                 log_dir=None, on_log=None, mark_requested=None, pine_transport=None):
+                 state_slot, log_dir=None, on_log=None, mark_requested=None, pine_transport=None):
     """Release a held probe only after the other PC confirms its own held probe."""
     pine = Pine(slot=slot, timeout=3, transport=pine_transport)
     try:
@@ -152,7 +153,7 @@ def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=N
             if not uses_interface(peer, address):
                 raise ValueError("La IP del anfitrión no usa la interfaz ZeroTier seleccionada.")
             with socket.create_connection((peer, PROBE_PORT), timeout=3, source_address=(address, 0)) as conn:
-                if exchange(conn, pine, cancelled):
+                if exchange(conn, pine, state_slot, cancelled):
                     play(conn, pine, True, cancelled, on_connected, on_waiting,
                          log_dir=log_dir, on_log=on_log, mark_requested=mark_requested)
                 elif not cancelled.is_set():
@@ -169,7 +170,7 @@ def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=N
                         if not uses_interface(remote_address, address):
                             continue
                         try:
-                            ready = exchange(conn, pine, cancelled)
+                            ready = exchange(conn, pine, state_slot, cancelled)
                         except OSError:
                             continue
                         if ready:
@@ -180,7 +181,7 @@ def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=N
         pine.close()
 
 
-def exchange(conn, pine, cancelled):
+def exchange(conn, pine, state_slot, cancelled):
     conn.settimeout(3)
     # Both sides already validated their emulator before sending the greeting.
     conn.sendall(GREETING)
@@ -189,7 +190,20 @@ def exchange(conn, pine, cancelled):
         return False
     if not validate_probe(pine):
         raise PineError("El estado de prueba ya no está detenido.")
-    return True
+    pine.write(RELOAD_MARKER, 1)
+    pine.load_state(state_slot)
+    deadline = time.monotonic() + 12
+    while not cancelled.is_set() and time.monotonic() < deadline:
+        if pine.read(RELOAD_MARKER, 4) == 0 and pine.read(FRAME, 4) == 0 and validate_probe(pine):
+            conn.settimeout(15)
+            conn.sendall(b"L")
+            ready = receive_exact(conn, 1) == b"L"
+            conn.settimeout(3)
+            return ready and not cancelled.is_set()
+        time.sleep(0.1)
+    if cancelled.is_set():
+        return False
+    raise PineError("El emulador no confirmó la recarga del estado inicial de ACC2.")
 
 
 def main():

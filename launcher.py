@@ -2491,11 +2491,11 @@ class Launcher(tk.Tk):
             mark_button.configure(state="disabled")
             status.configure(text=f"{error}\n{tr('acc2.restart')}" if error else tr("acc2.ended"))
 
-        def connect():
+        def connect(state_slot):
             connect_peer(address, host_ip, int(cfg["pine_slot"]), cancelled,
                          lambda value: events.put(("delay", value)),
                          lambda value: events.put(("waiting", value)),
-                         log_dir=core.DATA_DIR / "logs" / "acc2",
+                         state_slot=state_slot, log_dir=core.DATA_DIR / "logs" / "acc2",
                          on_log=lambda path: events.put(("log", path)), mark_requested=mark_requested)
 
         def update_status():
@@ -2523,18 +2523,20 @@ class Launcher(tk.Tk):
             if not finished_playing.is_set():
                 self.after(100, update_status)
 
-        def installed(_result, error):
+        def installed(state_slot, error):
             if error is not None:
                 status.configure(text=error)
                 return
+            if state_slot is None or cancelled.is_set():
+                return
             status.configure(text=tr("acc2.wait_host" if role == "host" else "acc2.wait_guest",
                                      addr=host_ip or address, port=PROBE_PORT))
-            self._window_task(dialog, connect, finished)
+            self._window_task(dialog, lambda: connect(state_slot), finished)
             update_status()
 
         def install():
-            prepare_probe(cfg["state_dir"], core.DATA_DIR / "accel2", int(cfg["pine_slot"]),
-                          int(cfg["load_slot"]), cancelled)
+            return prepare_probe(cfg["state_dir"], core.DATA_DIR / "accel2", int(cfg["pine_slot"]),
+                                 int(cfg["load_slot"]), cancelled)
 
         self._window_task(dialog, install, installed)
 

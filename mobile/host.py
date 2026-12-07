@@ -293,7 +293,7 @@ def run_accel2(config, report):
         report('waiting', tr('ACC2 ZeroTier · {address}:{port}. Mantén ARMSX2 visible y reanudado.',
                             address=peer or address, port=PROBE_PORT))
         connect_peer(address, peer, int(config['pine_slot']), cancelled, connected, waiting,
-                     log_dir=root / 'logs' / 'acc2',
+                     state_slot=0, log_dir=root / 'logs' / 'acc2',
                      on_log=lambda path: write_json(root / 'acc2-log.json', {'name': path.name}, private=True),
                      mark_requested=mark_requested, pine_transport='tcp')
         return 0
