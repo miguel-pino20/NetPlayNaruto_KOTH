@@ -153,7 +153,7 @@ def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=N
             if not uses_interface(peer, address):
                 raise ValueError("La IP del anfitrión no usa la interfaz ZeroTier seleccionada.")
             with socket.create_connection((peer, PROBE_PORT), timeout=3, source_address=(address, 0)) as conn:
-                if exchange(conn, pine, state_slot, cancelled):
+                if exchange(conn, pine, state_slot, cancelled, guest=True):
                     play(conn, pine, True, cancelled, on_connected, on_waiting,
                          log_dir=log_dir, on_log=on_log, mark_requested=mark_requested)
                 elif not cancelled.is_set():
@@ -170,7 +170,7 @@ def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=N
                         if not uses_interface(remote_address, address):
                             continue
                         try:
-                            ready = exchange(conn, pine, state_slot, cancelled)
+                            ready = exchange(conn, pine, state_slot, cancelled, guest=False)
                         except OSError:
                             continue
                         if ready:
@@ -181,7 +181,7 @@ def connect_peer(address, peer, slot, cancelled, on_connected=None, on_waiting=N
         pine.close()
 
 
-def exchange(conn, pine, state_slot, cancelled):
+def exchange(conn, pine, state_slot, cancelled, *, guest):
     conn.settimeout(3)
     # Both sides already validated their emulator before sending the greeting.
     conn.sendall(GREETING)
@@ -191,6 +191,27 @@ def exchange(conn, pine, state_slot, cancelled):
     if not validate_probe(pine):
         raise PineError("El estado de prueba ya no está detenido.")
     pine.write(RELOAD_MARKER, 1)
+    # Prepare both emulators first, then offset the host command by the
+    # estimated one-way latency so neither side depends on greeting timing.
+    conn.sendall(b"A")
+    if receive_exact(conn, 1) != b"A":
+        return False
+    if guest:
+        if receive_exact(conn, 1) != b"P":
+            return False
+        conn.sendall(b"P")
+        if receive_exact(conn, 1) != b"G":
+            return False
+    else:
+        start = time.monotonic()
+        conn.sendall(b"P")
+        if receive_exact(conn, 1) != b"P" or cancelled.is_set():
+            return False
+        lead = (time.monotonic() - start) / 2
+        conn.sendall(b"G")
+        time.sleep(lead)
+    if cancelled.is_set():
+        return False
     pine.load_state(state_slot)
     deadline = time.monotonic() + 12
     while not cancelled.is_set() and time.monotonic() < deadline:
