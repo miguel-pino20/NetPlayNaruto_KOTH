@@ -22,7 +22,7 @@ MIN_DELAY = 10
 MAX_DELAY = 24
 FRAME_MS = 1000 / 60
 PROBE_COUNT = 7
-PROTOCOL_VERSION = 13
+PROTOCOL_VERSION = 14
 RING_SIZE = 32
 CHECK_INTERVAL = 30
 BATTLE_START_WINDOW = 30
@@ -164,7 +164,7 @@ def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None, *,
         if log is not None:
             log.event("start", session=session, role=role, utc=datetime.now(timezone.utc).isoformat(),
                       protocol=PROTOCOL_VERSION, crc=f"{CRC:08X}", delay=delay,
-                      max_lead=0, rtt_ms=samples)
+                      max_lead=delay, rtt_ms=samples)
             if on_log is not None:
                 on_log(log.path)
         run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, log, mark_requested)
@@ -220,8 +220,9 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 raise PineError("El estado de ACC2 cambió durante la partida.")
             for frame in range(local_frame + 1, captured + 1):
                 controls, state, tick_clock = read_capture(pine, frame)
-                local_inputs[frame] = controls
-                local_samples[frame] = (state, tick_clock)
+                local_inputs[frame] = (controls, tick_clock)
+                if not battle_started:
+                    local_samples[frame] = state
                 if log is not None:
                     local_trace.append((frame, state, tick_clock))
                 if frame == checkpoint:
@@ -250,8 +251,9 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                         continue
                     if frame != remote_frame + 1 or frame > local_frame + RING_SIZE or tick_clock not in (0, 1):
                         raise ValueError("El otro PC envió un cuadro fuera de orden.")
-                    remote_inputs[frame] = controls
-                    remote_samples[frame] = (tuple(state), tick_clock)
+                    remote_inputs[frame] = (controls, tick_clock)
+                    if not battle_started:
+                        remote_samples[frame] = tuple(state)
                     if log is not None:
                         remote_trace.append((frame, tuple(state), tick_clock))
                     remote_frame = frame
@@ -307,18 +309,24 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 local_check = remote_check = None
                 recovery = peer_recovery = None
 
-            available = min(local_frame, remote_frame, checkpoint - 1)
+            # The transition itself uses current samples. During combat,
+            # use the same buffered frame for pads and clock requests.
+            lead = delay if battle_started else 0
+            available = min(min(local_frame, remote_frame) + lead, checkpoint - 1)
             for frame in range(published + 1, available + 1):
+                tick_clock = False
                 if frame <= delay:
                     p1 = p2 = NEUTRAL
                 else:
-                    local = local_inputs.pop(frame - delay)
-                    remote = remote_inputs.pop(frame - delay)
+                    local, local_tick = local_inputs.pop(frame - delay)
+                    remote, remote_tick = remote_inputs.pop(frame - delay)
                     p1, p2 = (remote, local) if guest else (local, remote)
-                local_state, local_tick = local_samples.pop(frame)
-                remote_state, remote_tick = remote_samples.pop(frame)
+                    tick_clock = battle_started and bool(local_tick and remote_tick)
                 # ACC2 initializes the countdown during its battle transition.
                 # Both samples are captured before the emulator applies this frame.
+                if not battle_started:
+                    local_state = local_samples.pop(frame)
+                    remote_state = remote_samples.pop(frame)
                 if not battle_started and (local_state[0] or remote_state[0]):
                     if battle_start_frame is None:
                         battle_start_frame = frame
@@ -335,7 +343,9 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                             log.event("battle_start", frame=frame, first_ready_frame=battle_start_frame,
                                       **state_details(local_state))
                         battle_started = True
-                write_pair(pine, frame, p1, p2, battle_started and local_tick and remote_tick)
+                        local_samples.clear()
+                        remote_samples.clear()
+                write_pair(pine, frame, p1, p2, tick_clock)
                 published = frame
                 if log is not None:
                     log.pair(frame, p1, p2)
