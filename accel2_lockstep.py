@@ -22,9 +22,10 @@ MIN_DELAY = 10
 MAX_DELAY = 24
 FRAME_MS = 1000 / 60
 PROBE_COUNT = 7
-PROTOCOL_VERSION = 9
+PROTOCOL_VERSION = 10
 RING_SIZE = 32
 CHECK_INTERVAL = 30
+BATTLE_START_WINDOW = 30
 PACKET = Struct("!I32s4IB")
 START_INFO = Struct(f"!8sB{PROBE_COUNT}H")
 NEUTRAL = bytes.fromhex("00 79 ff ff 7f 7f 7f 7f") + bytes(23) + b"\x5a"
@@ -181,6 +182,7 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
     local_samples, remote_samples = {}, {}
     local_trace, remote_trace = deque(maxlen=120), deque(maxlen=120)
     battle_started = False
+    battle_start_frame = None
     local_frame = remote_frame = 0
     checkpoint = 1
     local_check = remote_check = None
@@ -247,7 +249,11 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 raise TimeoutError("Se agotó la espera de entradas del otro PC.")
 
             if local_check is not None and remote_check is not None:
-                if local_check != remote_check:
+                clock_initializing = (
+                    not battle_started and bool(local_check[0]) != bool(remote_check[0])
+                    and local_check[1] == remote_check[1] == 0 and local_check[2:] == remote_check[2:]
+                )
+                if local_check != remote_check and not clock_initializing:
                     desynced = True
                     if recovery is None:
                         recovery = clock_recovery(local_check, remote_check)
@@ -282,7 +288,7 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                     desynced = False
                 elif peer_recovery is not None:
                     raise ValueError("Confirmación de reloj inesperada en ACC2.")
-                if log is not None:
+                if log is not None and not clock_initializing:
                     log.event("checkpoint", frame=checkpoint, **state_details(local_check))
                 checkpoint = CHECK_INTERVAL if checkpoint == 1 else checkpoint + CHECK_INTERVAL
                 local_check = remote_check = None
@@ -301,16 +307,22 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 # ACC2 initializes the countdown during its battle transition.
                 # Both samples are captured before the emulator applies this frame.
                 if not battle_started and (local_state[0] or remote_state[0]):
-                    if local_state != remote_state:
+                    if battle_start_frame is None:
+                        battle_start_frame = frame
+                    both_ready = bool(local_state[0] and remote_state[0])
+                    if (both_ready and local_state != remote_state
+                            or not both_ready and frame - battle_start_frame >= BATTLE_START_WINDOW):
                         desynced = True
                         if log is not None:
                             log.event("battle_start_mismatch", frame=frame,
                                       local=state_details(local_state), remote=state_details(remote_state))
                         raise DesyncError(f"El inicio del combate de ACC2 no coincide en el cuadro {frame}.")
-                    if log is not None:
-                        log.event("battle_start", frame=frame, **state_details(local_state))
-                    battle_started = True
-                write_pair(pine, frame, p1, p2, local_tick and remote_tick)
+                    if both_ready:
+                        if log is not None:
+                            log.event("battle_start", frame=frame, first_ready_frame=battle_start_frame,
+                                      **state_details(local_state))
+                        battle_started = True
+                write_pair(pine, frame, p1, p2, battle_started and local_tick and remote_tick)
                 published = frame
                 if log is not None:
                     log.pair(frame, p1, p2)
