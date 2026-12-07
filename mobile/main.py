@@ -159,7 +159,7 @@ class MobileApp(App):
         self.label_in(self.connection, 'Se guarda en Descargas/NarutoNetplay. '
                       'Debes pasarlo a ARMSX2 por tu cuenta.', 14, 80)
         self.label_in(self.connection, 'Para ZeroTier, instala el estado original de UN6 en el slot 1 de ARMSX2.', 14, 78)
-        self.label_in(self.connection, 'ACC2 PC ↔ Android: instala accel2-clock-sync-v2-test.p2s en el slot 1 visible de ARMSX2.', 14, 78)
+        self.label_in(self.connection, 'ACC2 PC ↔ Android: instala accel2-rng-trace.p2s en el slot 1 visible de ARMSX2.', 14, 78)
         self.acc2_mark_button = self.button(self.connection, 'Marcar desincronización de ACC2', self.mark_accel2_desync)
         self.acc2_log_button = self.button(self.connection, 'Copiar registro de ACC2', self.copy_accel2_log)
         self.acc2_mark_button.disabled = self.acc2_log_button.disabled = True

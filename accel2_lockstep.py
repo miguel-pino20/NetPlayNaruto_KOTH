@@ -14,7 +14,8 @@ from struct import Struct, unpack
 import time
 from zlib import crc32
 
-from build_accel2_sync_state import AGREED, CAPTURED, CRC, FRAME, HOLD, MODE, SIGNATURE, SIGNATURE_WORD
+from build_accel2_sync_state import (AGREED, CAPTURED, CRC, FRAME, HOLD, MODE, RNG_TRACE,
+                                     RNG_TRACE_COUNT, RNG_TRACE_SIZE, SIGNATURE, SIGNATURE_WORD)
 from pine import PineError
 
 
@@ -22,7 +23,7 @@ MIN_DELAY = 10
 MAX_DELAY = 24
 FRAME_MS = 1000 / 60
 PROBE_COUNT = 7
-PROTOCOL_VERSION = 14
+PROTOCOL_VERSION = 15
 RING_SIZE = 32
 CHECK_INTERVAL = 30
 BATTLE_START_WINDOW = 30
@@ -78,6 +79,22 @@ class MatchLog:
             details["rng_sample"] = {"before": before, "after": after, "value": f"{rng:016x}"}
         self.event(event, captured=captured, remote=remote, published=published,
                    input_sha256=self.inputs.hexdigest(), **details)
+
+    def rng_calls(self, pine):
+        end = pine.read(RNG_TRACE_COUNT, 4)
+        first = max(0, end - RNG_TRACE_SIZE)
+        for start in range(first, end, 24):
+            batch = []
+            for index in range(start, min(start + 24, end)):
+                addr = RNG_TRACE + (index % RNG_TRACE_SIZE) * 32
+                batch.extend(("r", addr + offset, 8) for offset in (0, 8, 16, 24))
+            values = iter(pine.batch(batch))
+            for index, (frame_caller, rng, clock, tag) in enumerate(zip(values, values, values, values), start):
+                if tag & 0xFFFFFFFF != index + 1:
+                    continue
+                self.event("rng_call", sequence=index + 1, frame=frame_caller & 0xFFFFFFFF,
+                           return_address=f"0x{frame_caller >> 32:08x}", rng=f"{rng:016x}",
+                           clock_flags=clock & 0xFF, clock_remaining=clock >> 32)
 
 
 def write_pair(pine, frame, p1, p2, tick_clock):
@@ -375,6 +392,8 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 if desynced:
                     # Leave MODE active so the pending checkpoint never applies.
                     pine.write(HOLD, 1)
+                    if log is not None:
+                        log.rng_calls(pine)
                 elif cancelled.is_set():
                     pine.batch([("w", MODE, 0, 4), ("w", HOLD, 0, 4)])
                 else:

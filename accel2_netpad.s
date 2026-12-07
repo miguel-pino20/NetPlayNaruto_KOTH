@@ -140,3 +140,45 @@ clock_done:
 offline_clock:
     j       0x1eba80
     nop
+
+    .org 0x300
+rng_trace:
+    # The replaced store runs in the jump's delay slot. At this point ra
+    # is the game's caller and r3 contains the original updated RNG.
+    addiu   $sp, $sp, -48
+    sd      $t0, 0($sp)
+    sd      $t1, 8($sp)
+    sd      $t2, 16($sp)
+    sd      $t3, 24($sp)
+    sd      $t4, 32($sp)
+    lui     $t0, 0xa1
+    lw      $t1, 0x204($t0)
+    beq     $t1, $zero, rng_done
+    nop
+    lw      $t1, 0x218($t0)
+    andi    $t2, $t1, 255
+    sll     $t2, $t2, 5
+    addu    $t2, $t2, $t0
+    addiu   $t2, $t2, 0x1c00
+    lw      $t3, 0x20c($t0)
+    sw      $t3, 0($t2)
+    sw      $ra, 4($t2)
+    sd      $3, 8($t2)
+    lui     $t3, 0x6b
+    lw      $t4, 0x28d0($t3)
+    sw      $t4, 16($t2)
+    lw      $t4, 0x28d4($t3)
+    sw      $t4, 20($t2)
+    addiu   $t1, $t1, 1
+    sync
+    sw      $t1, 24($t2)
+    sw      $t1, 0x218($t0)
+rng_done:
+    ld      $t0, 0($sp)
+    ld      $t1, 8($sp)
+    ld      $t2, 16($sp)
+    ld      $t3, 24($sp)
+    ld      $t4, 32($sp)
+    addiu   $sp, $sp, 48
+    j       0x17b7e8
+    and     $2, $2, $4

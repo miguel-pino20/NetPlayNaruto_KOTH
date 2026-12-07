@@ -17,7 +17,12 @@ HOLD = PROBE_BASE + 0x208
 FRAME = PROBE_BASE + 0x20C
 AGREED = PROBE_BASE + 0x400
 CAPTURED = PROBE_BASE + 0x1400
-SIGNATURE_WORD = int.from_bytes(b"NP2E", "little")
+SIGNATURE_WORD = int.from_bytes(b"NP2F", "little")
+RNG_STORE = 0x17B7E0
+RNG_HOOK = PROBE_BASE + 0x300
+RNG_TRACE_COUNT = PROBE_BASE + 0x218
+RNG_TRACE = PROBE_BASE + 0x1C00
+RNG_TRACE_SIZE = 256
 CLOCK_CALL = 0x1F11B8
 CLOCK_ROUTINE = 0x1EBA80
 CLOCK_HOOK = PROBE_BASE + 0x1C0
@@ -36,7 +41,7 @@ def assemble():
 
 
 def build_state(source, destination, payload):
-    if len(payload) > SIGNATURE - PROBE_BASE:
+    if len(payload) > AGREED - PROBE_BASE:
         raise ValueError("El código de ACC2 supera el espacio reservado.")
     with ZipFile(source) as original:
         internal = original.read("PCSX2 Internal Structures.dat")
@@ -47,11 +52,13 @@ def build_state(source, destination, payload):
         original_clock = pack("<I", 0x0C000000 | (CLOCK_ROUTINE >> 2))
         if (memory[PAD_CALL:PAD_CALL + 4] != original_call
                 or memory[CLOCK_CALL:CLOCK_CALL + 4] != original_clock
-                or any(memory[PROBE_BASE:CAPTURED + 32 * 64])):
+                or memory[RNG_STORE:RNG_STORE + 8] != pack("<II", 0xFE0300A8, 0x00441024)
+                or any(memory[PROBE_BASE:RNG_TRACE + RNG_TRACE_SIZE * 32])):
             raise ValueError("El estado contiene un enganche distinto o usa la memoria reservada.")
         memory[PROBE_BASE:PROBE_BASE + len(payload)] = payload
         pack_into("<I", memory, PAD_CALL, 0x0C000000 | (PROBE_BASE >> 2))
         pack_into("<I", memory, CLOCK_CALL, 0x0C000000 | (CLOCK_HOOK >> 2))
+        pack_into("<II", memory, RNG_STORE, 0x08000000 | (RNG_HOOK >> 2), 0xFE0300A8)
         pack_into("<I", memory, SIGNATURE, SIGNATURE_WORD)
         pack_into("<I", memory, HOLD, 1)
         with destination.open("xb") as output:

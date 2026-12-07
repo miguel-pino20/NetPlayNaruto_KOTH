@@ -22,10 +22,10 @@ from rooms import uses_interface
 
 PROBE_PORT = 47408
 GREETING = f"ACC2-LOCKSTEP-{PROTOCOL_VERSION} 76DC0E3B\n".encode("ascii")
-STATE_NAME = "accel2-clock-sync-v2-test.p2s"
+STATE_NAME = "accel2-rng-trace.p2s"
 RELOAD_MARKER = PROBE_BASE + 0x214  # Unused and zero in the installed state.
-STATE_SIZE = 9835729
-STATE_SHA256 = "da5abebf88f5252eb28f3a860d1b9191bf871f3c56eee53db80c1de2e66501ce"
+STATE_SIZE = 9835849
+STATE_SHA256 = "06a4faea379d9e88c8a0f59f9c56068430c770a142f2ae951cf68e8b3149459b"
 
 
 def validate_game(pine):
@@ -38,7 +38,7 @@ def validate_probe(pine):
     signature, call, clock_call = pine.batch([("r", addr, 4) for addr in (SIGNATURE, PAD_CALL, CLOCK_CALL)])
     if (signature != SIGNATURE_WORD or call != (0x0C000000 | (PROBE_BASE >> 2))
             or clock_call != (0x0C000000 | (CLOCK_HOOK >> 2))):
-        raise PineError("Carga el estado experimental accel2-clock-sync-v2-test.p2s.")
+        raise PineError("Carga el estado experimental accel2-rng-trace.p2s.")
 
     return pine.read(HOLD, 4) == 1
 
@@ -58,7 +58,7 @@ def download_probe_state(cache_dir):
     if is_probe_state(state):
         return state
 
-    request = Request(f"{DEFAULT_URL}/descargas/accel2/reloj-sincronizado-v2/", headers={"User-Agent": UA})
+    request = Request(f"{DEFAULT_URL}/descargas/accel2/traza-rng/", headers={"User-Agent": UA})
     opener = build_opener(NoRedirect(), HTTPSHandler(context=ssl_context()))
     with opener.open(request, timeout=20) as response:
         data = response.read(STATE_SIZE + 1)
