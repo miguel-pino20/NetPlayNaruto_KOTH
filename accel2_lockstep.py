@@ -22,11 +22,14 @@ MIN_DELAY = 10
 MAX_DELAY = 24
 FRAME_MS = 1000 / 60
 PROBE_COUNT = 7
-PROTOCOL_VERSION = 12
+PROTOCOL_VERSION = 13
 RING_SIZE = 32
 CHECK_INTERVAL = 30
 BATTLE_START_WINDOW = 30
 PACKET = Struct("!I32s4IB")
+HEARTBEAT = PACKET.pack(0, bytes(32), 0, 0, 0, 0, 0)
+HEARTBEAT_INTERVAL = 0.5
+PEER_TIMEOUT = 12
 START_INFO = Struct(f"!8sB{PROBE_COUNT}H")
 NEUTRAL = bytes.fromhex("00 79 ff ff 7f 7f 7f 7f") + bytes(23) + b"\x5a"
 # The Accel 2 rand routine reads this context pointer and the state at +0xa8.
@@ -204,9 +207,14 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
         # Frame 1 stays behind the input gate until both checkpoints match.
         pine.write(HOLD, 0)
         last_receive = time.monotonic()
+        next_heartbeat = last_receive + HEARTBEAT_INTERVAL
         if on_connected is not None:
             on_connected(delay)
         while not cancelled.is_set():
+            now = time.monotonic()
+            if now >= next_heartbeat:
+                conn.sendall(HEARTBEAT)
+                next_heartbeat = now + HEARTBEAT_INTERVAL
             captured = pine.read(FRAME, 4)
             if captured < local_frame or captured - local_frame >= RING_SIZE:
                 raise PineError("El estado de ACC2 cambió durante la partida.")
@@ -227,14 +235,18 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 if not data:
                     raise ConnectionError("El otro PC cerró la conexión de ACC2.")
                 incoming.extend(data)
-                last_receive = time.monotonic()
                 while len(incoming) >= PACKET.size:
+                    if incoming[:PACKET.size] == HEARTBEAT:
+                        del incoming[:PACKET.size]
+                        last_receive = time.monotonic()
+                        continue
                     frame, controls, *state, tick_clock = PACKET.unpack_from(incoming)
                     del incoming[:PACKET.size]
                     if frame == 0:
                         if controls != checkpoint.to_bytes(32, "big") or peer_recovery is not None:
                             raise ValueError("Confirmación de reloj fuera de orden en ACC2.")
                         peer_recovery = tuple(state)
+                        last_receive = time.monotonic()
                         continue
                     if frame != remote_frame + 1 or frame > local_frame + RING_SIZE or tick_clock not in (0, 1):
                         raise ValueError("El otro PC envió un cuadro fuera de orden.")
@@ -243,10 +255,11 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                     if log is not None:
                         remote_trace.append((frame, tuple(state), tick_clock))
                     remote_frame = frame
+                    last_receive = time.monotonic()
                     if frame == checkpoint:
                         remote_check = tuple(state)
-            if time.monotonic() - last_receive > 12:
-                raise TimeoutError("Se agotó la espera de entradas del otro PC.")
+            if time.monotonic() - last_receive > PEER_TIMEOUT:
+                raise TimeoutError("Se perdió la conexión con el otro emulador de ACC2.")
 
             if local_check is not None and remote_check is not None:
                 clock_initializing = (
