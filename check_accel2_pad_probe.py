@@ -14,7 +14,7 @@ from discord_auth import NoRedirect, UA, ssl_context
 from koth_client import DEFAULT_URL
 
 from accel2_lockstep import PROTOCOL_VERSION, play, receive_exact
-from build_accel2_sync_state import CLOCK_CALL, CLOCK_HOOK, FRAME, HOLD, MODE, SIGNATURE, SIGNATURE_WORD
+from build_accel2_sync_state import CLOCK_CALL, CLOCK_HOOK, FRAME, HOLD, MODE, RNG_INPUT_CALL, RNG_INPUT_HOOK, SIGNATURE, SIGNATURE_WORD
 from patch_accel2_pad_probe import PAD_CALL, PROBE_BASE
 from pine import Pine, PineError
 from rooms import uses_interface
@@ -22,10 +22,10 @@ from rooms import uses_interface
 
 PROBE_PORT = 47408
 GREETING = f"ACC2-LOCKSTEP-{PROTOCOL_VERSION} 76DC0E3B\n".encode("ascii")
-STATE_NAME = "accel2-rng-trace.p2s"
+STATE_NAME = "accel2-rng-site.p2s"
 RELOAD_MARKER = PROBE_BASE + 0x214  # Unused and zero in the installed state.
-STATE_SIZE = 9835849
-STATE_SHA256 = "06a4faea379d9e88c8a0f59f9c56068430c770a142f2ae951cf68e8b3149459b"
+STATE_SIZE = 9835928
+STATE_SHA256 = "56009edfe740104568d288799207c6b8abc2842d5b40f486fbe311f70c95e2a5"
 
 
 def validate_game(pine):
@@ -35,10 +35,13 @@ def validate_game(pine):
 
 def validate_probe(pine):
     validate_game(pine)
-    signature, call, clock_call = pine.batch([("r", addr, 4) for addr in (SIGNATURE, PAD_CALL, CLOCK_CALL)])
+    signature, call, clock_call, rng_call = pine.batch(
+        [("r", addr, 4) for addr in (SIGNATURE, PAD_CALL, CLOCK_CALL, RNG_INPUT_CALL)]
+    )
     if (signature != SIGNATURE_WORD or call != (0x0C000000 | (PROBE_BASE >> 2))
-            or clock_call != (0x0C000000 | (CLOCK_HOOK >> 2))):
-        raise PineError("Carga el estado experimental accel2-rng-trace.p2s.")
+            or clock_call != (0x0C000000 | (CLOCK_HOOK >> 2))
+            or rng_call != (0x08000000 | (RNG_INPUT_HOOK >> 2))):
+        raise PineError("Carga el estado experimental accel2-rng-site.p2s.")
 
     return pine.read(HOLD, 4) == 1
 
@@ -57,13 +60,16 @@ def download_probe_state(cache_dir):
     state = cache_dir / STATE_NAME
     if is_probe_state(state):
         return state
+    local_state = Path(__file__).resolve().parent / "saves" / STATE_NAME
+    if is_probe_state(local_state):
+        return local_state
 
     request = Request(f"{DEFAULT_URL}/descargas/accel2/traza-rng/", headers={"User-Agent": UA})
     opener = build_opener(NoRedirect(), HTTPSHandler(context=ssl_context()))
     with opener.open(request, timeout=20) as response:
         data = response.read(STATE_SIZE + 1)
     if len(data) != STATE_SIZE or hashlib.sha256(data).hexdigest() != STATE_SHA256:
-        raise ValueError("El estado de ACC2 descargado no coincide con el estado de prueba publicado.")
+        raise ValueError("El servidor todavía no entrega accel2-rng-site.p2s. Usa la copia local de la prueba.")
 
     with tempfile.NamedTemporaryFile(dir=cache_dir, delete=False) as output:
         temporary = Path(output.name)

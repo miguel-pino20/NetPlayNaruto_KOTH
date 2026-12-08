@@ -143,8 +143,7 @@ offline_clock:
 
     .org 0x300
 rng_trace:
-    # The replaced store runs in the jump's delay slot. At this point ra
-    # is the game's caller and r3 contains the original updated RNG.
+    # ra is the game caller, and v1 contains the next state.
     addiu   $sp, $sp, -48
     sd      $t0, 0($sp)
     sd      $t1, 8($sp)
@@ -153,8 +152,16 @@ rng_trace:
     sd      $t4, 32($sp)
     lui     $t0, 0xa1
     lw      $t1, 0x204($t0)
-    beq     $t1, $zero, rng_done
+    beq     $t1, $zero, rng_global_store
+    lui     $t2, 0x35
+    addiu   $t2, $t2, -0x1950
+    bne     $ra, $t2, rng_global_trace
     nop
+    b       rng_record
+    sd      $3, 0x220($t0)
+rng_global_trace:
+    sd      $3, 0xa8($s0)
+rng_record:
     lw      $t1, 0x218($t0)
     andi    $t2, $t1, 255
     sll     $t2, $t2, 5
@@ -173,6 +180,10 @@ rng_trace:
     sync
     sw      $t1, 24($t2)
     sw      $t1, 0x218($t0)
+    b       rng_done
+    nop
+rng_global_store:
+    sd      $3, 0xa8($s0)
 rng_done:
     ld      $t0, 0($sp)
     ld      $t1, 8($sp)
@@ -182,3 +193,25 @@ rng_done:
     addiu   $sp, $sp, 48
     j       0x17b7e8
     and     $2, $2, $4
+
+    .org 0x3c00
+rng_input:
+    # The caller's original return address is saved on the native stack.
+    # Only this observed call site uses the shared initial seed and its own
+    # call count. Other callers keep using the native RNG state.
+    lui     $a2, 0xa1
+    lw      $a3, 0x204($a2)
+    beq     $a3, $zero, rng_native_input
+    ld      $ra, 8($sp)
+    lui     $a3, 0x35
+    addiu   $a3, $a3, -0x1950
+    bne     $ra, $a3, rng_native_input
+    nop
+    b       rng_multiply
+    ld      $a0, 0x220($a2)
+rng_native_input:
+    ld      $a0, 0xa8($s0)
+rng_multiply:
+    lui     $ra, 0x18
+    j       0x16f4f0
+    addiu   $ra, $ra, -0x4834

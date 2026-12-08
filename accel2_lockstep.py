@@ -23,10 +23,10 @@ MIN_DELAY = 10
 MAX_DELAY = 24
 FRAME_MS = 1000 / 60
 PROBE_COUNT = 7
-PROTOCOL_VERSION = 15
+PROTOCOL_VERSION = 20
 RING_SIZE = 32
 CHECK_INTERVAL = 30
-BATTLE_START_WINDOW = 30
+BATTLE_TRANSITION_LOG_INTERVAL = 120
 PACKET = Struct("!I32s4IB")
 HEARTBEAT = PACKET.pack(0, bytes(32), 0, 0, 0, 0, 0)
 HEARTBEAT_INTERVAL = 0.5
@@ -38,6 +38,7 @@ RNG_CONTEXT = 0x3FAF58
 CLOCK_REMAINING = 0x6B28D4
 CLOCK_ELAPSED = 0x6B28D8
 CLOCK_TICK = round((1 << 24) / 60)
+OPENING_CLOCK_TICKS = 120
 
 
 class DesyncError(PineError):
@@ -63,6 +64,7 @@ class MatchLog:
         self.started = time.monotonic()
         self.inputs = sha256()
         self.recent = deque(maxlen=120)
+        self.rng_trace_end = 0
 
     def event(self, event, **details):
         entry = {"event": event, "elapsed_ms": round((time.monotonic() - self.started) * 1000), **details}
@@ -82,7 +84,7 @@ class MatchLog:
 
     def rng_calls(self, pine):
         end = pine.read(RNG_TRACE_COUNT, 4)
-        first = max(0, end - RNG_TRACE_SIZE)
+        first = max(self.rng_trace_end, end - RNG_TRACE_SIZE)
         for start in range(first, end, 24):
             batch = []
             for index in range(start, min(start + 24, end)):
@@ -95,6 +97,14 @@ class MatchLog:
                 self.event("rng_call", sequence=index + 1, frame=frame_caller & 0xFFFFFFFF,
                            return_address=f"0x{frame_caller >> 32:08x}", rng=f"{rng:016x}",
                            clock_flags=clock & 0xFF, clock_remaining=clock >> 32)
+        self.rng_trace_end = end
+
+    def capture_rng_trace(self, pine, reason, frame):
+        try:
+            self.rng_calls(pine)
+        except (OSError, PineError) as error:
+            self.event("rng_trace_error", reason=reason, frame=frame, error=str(error))
+
 
 
 def write_pair(pine, frame, p1, p2, tick_clock):
@@ -117,16 +127,32 @@ def state_details(sample):
     return {"clock_remaining": remaining, "clock_elapsed": elapsed, "rng": f"{rng_hi:08x}{rng_lo:08x}"}
 
 
-def clock_recovery(local, remote):
+def clock_recovery(local, remote, *, match_rng=True):
     """Reconcile a single 60 Hz clock tick at an otherwise matching barrier."""
     remaining, elapsed = local[:2]
     peer_remaining, peer_elapsed = remote[:2]
-    if (local[2:] == remote[2:] and any(local[2:])
+    if ((not match_rng or (local[2:] == remote[2:] and any(local[2:])))
             and remaining > 0 and peer_remaining > 0
             and remaining + elapsed == peer_remaining + peer_elapsed
             and abs(abs(elapsed - peer_elapsed) - CLOCK_TICK) <= 1):
         return max(local, remote, key=lambda state: state[1])
     return None
+
+
+def apply_recovery(pine, target, clock_initializing, sync_rng):
+    fields = []
+    if not clock_initializing:
+        fields.extend(zip((CLOCK_REMAINING, CLOCK_ELAPSED), target[:2], (4, 4)))
+    if sync_rng:
+        context = pine.read(RNG_CONTEXT, 4)
+        if not 0x100000 <= context <= 0x1FFFF50 or context % 8:
+            raise PineError("ACC2 no encontró el generador aleatorio para resincronizar.")
+        rng = target[2] | (target[3] << 32)
+        fields.append((context + 0xA8, rng, 8))
+    pine.batch([("w", address, value, size) for address, value, size in fields])
+    actual = pine.batch([("r", address, size) for address, _, size in fields])
+    if list(actual) != [value for _, value, _ in fields]:
+        raise PineError("ACC2 no pudo verificar la resincronización del reloj y del generador aleatorio.")
 
 
 def select_delay(samples_ms):
@@ -200,12 +226,13 @@ def play(conn, pine, guest, cancelled, on_connected=None, on_waiting=None, *,
 def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, log, mark_requested):
     local_inputs, remote_inputs = {}, {}
     local_samples, remote_samples = {}, {}
-    local_trace, remote_trace = deque(maxlen=120), deque(maxlen=120)
     battle_started = False
+    opening_synced = False
+    opening_rng_diverged = False
     battle_start_frame = None
     local_frame = remote_frame = 0
     checkpoint = 1
-    local_check = remote_check = None
+    local_check = remote_check = latest_remote_sample = None
     recovery = peer_recovery = None
     incoming = bytearray()
     waiting_since = None
@@ -240,8 +267,6 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 local_inputs[frame] = (controls, tick_clock)
                 if not battle_started:
                     local_samples[frame] = state
-                if log is not None:
-                    local_trace.append((frame, state, tick_clock))
                 if frame == checkpoint:
                     local_check = state
                 conn.sendall(PACKET.pack(frame, controls, *state, tick_clock))
@@ -262,7 +287,7 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                     del incoming[:PACKET.size]
                     if frame == 0:
                         if controls != checkpoint.to_bytes(32, "big") or peer_recovery is not None:
-                            raise ValueError("Confirmación de reloj fuera de orden en ACC2.")
+                            raise ValueError("Confirmación de resincronización fuera de orden en ACC2.")
                         peer_recovery = tuple(state)
                         last_receive = time.monotonic()
                         continue
@@ -271,59 +296,68 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                     remote_inputs[frame] = (controls, tick_clock)
                     if not battle_started:
                         remote_samples[frame] = tuple(state)
-                    if log is not None:
-                        remote_trace.append((frame, tuple(state), tick_clock))
                     remote_frame = frame
+                    latest_remote_sample = tuple(state)
                     last_receive = time.monotonic()
                     if frame == checkpoint:
                         remote_check = tuple(state)
             if time.monotonic() - last_receive > PEER_TIMEOUT:
                 raise TimeoutError("Se perdió la conexión con el otro emulador de ACC2.")
 
+            recovery_at_frame = None
             if local_check is not None and remote_check is not None:
                 clock_initializing = (
                     not battle_started and bool(local_check[0]) != bool(remote_check[0])
-                    and local_check[1] == remote_check[1] == 0 and local_check[2:] == remote_check[2:]
+                    and local_check[1] == remote_check[1] == 0
                 )
-                if local_check != remote_check and not clock_initializing:
+                rng_differs = local_check[2:] != remote_check[2:]
+                # This scene can generate its objects at different pad frames.
+                # Both emulators must start those calls from their original seed.
+                sync_rng = opening_synced and rng_differs
+                if log is not None and not opening_synced and rng_differs and not opening_rng_diverged:
+                    opening_rng_diverged = True
+                    log.event("opening_rng_deferred", frame=checkpoint,
+                              local=state_details(local_check), remote=state_details(remote_check))
+                    log.capture_rng_trace(pine, "opening_rng_deferred", checkpoint)
+                clock_differs = local_check[:2] != remote_check[:2] and not clock_initializing
+                if sync_rng or clock_differs:
                     desynced = True
                     if recovery is None:
-                        recovery = clock_recovery(local_check, remote_check)
-                        if recovery is None:
-                            if log is not None:
-                                log.event("desync", frame=checkpoint, last_published=published,
-                                          local=state_details(local_check), remote=state_details(remote_check),
-                                          input_sha256=log.inputs.hexdigest())
-                                remote_samples = {frame: (state, tick) for frame, state, tick in remote_trace}
-                                for frame, state, tick in local_trace:
-                                    if frame not in remote_samples:
-                                        continue
-                                    peer_state, peer_tick = remote_samples[frame]
-                                    log.event("desync_frame", frame=frame,
-                                              local=state_details(state), remote=state_details(peer_state),
-                                              local_clock_requested=bool(tick), remote_clock_requested=bool(peer_tick))
-                            raise DesyncError(f"Desincronización en el cuadro {checkpoint}. Ambos emuladores quedan detenidos.")
-                        if local_check != recovery:
-                            addresses = (CLOCK_REMAINING, CLOCK_ELAPSED)
-                            pine.batch([("w", addr, value, 4) for addr, value in zip(addresses, recovery[:2])])
-                            if tuple(pine.batch([("r", addr, 4) for addr in addresses])) != recovery[:2]:
-                                raise PineError("No se pudo verificar el reloj corregido de ACC2.")
+                        host = remote_check if guest else local_check
+                        corrected = clock_recovery(local_check, remote_check, match_rng=opening_synced) or host
+                        recovery = (*corrected[:2], *(host[2:] if opening_synced else (0, 0)))
+                        if log is not None:
+                            log.event("resync_attempt", frame=checkpoint, local=state_details(local_check),
+                                      remote=state_details(remote_check), target=state_details(recovery),
+                                      rng_copied=sync_rng, clock_initializing=clock_initializing)
+                        apply_recovery(pine, recovery, clock_initializing, sync_rng)
                         conn.sendall(PACKET.pack(0, checkpoint.to_bytes(32, "big"), *recovery, 0))
                     if peer_recovery is None:
                         continue
                     if peer_recovery != recovery:
-                        raise DesyncError(f"Los relojes de ACC2 no se igualaron en el cuadro {checkpoint}.")
+                        raise DesyncError(f"ACC2 no confirmó la resincronización del cuadro {checkpoint}.")
                     if log is not None:
-                        log.event("clock_recovered", frame=checkpoint, local=state_details(local_check),
-                                  remote=state_details(remote_check), corrected=state_details(recovery))
-                    local_check = recovery
+                        log.event("resync_confirmed", frame=checkpoint, **state_details(recovery))
+                    corrected_rng = recovery[2:] if sync_rng else local_check[2:]
+                    local_check = recovery_at_frame = (*recovery[:2], *corrected_rng)
                     desynced = False
                 elif peer_recovery is not None:
-                    raise ValueError("Confirmación de reloj inesperada en ACC2.")
-                if log is not None and not clock_initializing:
+                    raise ValueError("Confirmación de resincronización inesperada en ACC2.")
+                # The countdown exists before the opening animation finishes.
+                # Keep the barrier on each frame until the match clock has run.
+                if (not opening_synced and battle_started and not rng_differs
+                        and local_check[1] >= OPENING_CLOCK_TICKS * CLOCK_TICK):
+                    opening_synced = True
+                    if log is not None:
+                        log.event("opening_synced", frame=checkpoint, **state_details(local_check))
+                        log.capture_rng_trace(pine, "opening_synced", checkpoint)
+                if log is not None and not clock_initializing and (checkpoint == 1 or opening_synced
+                                                                   or checkpoint % CHECK_INTERVAL == 0):
                     log.event("checkpoint", frame=checkpoint, **state_details(local_check))
-                checkpoint = CHECK_INTERVAL if checkpoint == 1 else checkpoint + CHECK_INTERVAL
-                local_check = remote_check = None
+                checkpoint = ((checkpoint // CHECK_INTERVAL + 1) * CHECK_INTERVAL
+                              if opening_synced else checkpoint + 1)
+                local_check = None
+                remote_check = latest_remote_sample if remote_frame == checkpoint else None
                 recovery = peer_recovery = None
 
             # The transition itself uses current samples. During combat,
@@ -344,24 +378,21 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 if not battle_started:
                     local_state = local_samples.pop(frame)
                     remote_state = remote_samples.pop(frame)
-                if not battle_started and (local_state[0] or remote_state[0]):
-                    if battle_start_frame is None:
-                        battle_start_frame = frame
-                    both_ready = bool(local_state[0] and remote_state[0])
-                    if (both_ready and local_state != remote_state
-                            or not both_ready and frame - battle_start_frame >= BATTLE_START_WINDOW):
-                        desynced = True
-                        if log is not None:
-                            log.event("battle_start_mismatch", frame=frame,
+                    if local_state[0] or remote_state[0]:
+                        if battle_start_frame is None:
+                            battle_start_frame = frame
+                        if local_state[0] and remote_state[0]:
+                            if log is not None:
+                                log.event("battle_start", frame=frame, first_ready_frame=battle_start_frame,
+                                          **state_details(recovery_at_frame or local_state))
+                            battle_started = True
+                            local_samples.clear()
+                            remote_samples.clear()
+                        elif log is not None and (frame - battle_start_frame) % BATTLE_TRANSITION_LOG_INTERVAL == 0:
+                            log.event("battle_transition_wait", frame=frame, first_ready_frame=battle_start_frame,
                                       local=state_details(local_state), remote=state_details(remote_state))
-                        raise DesyncError(f"El inicio del combate de ACC2 no coincide en el cuadro {frame}.")
-                    if both_ready:
-                        if log is not None:
-                            log.event("battle_start", frame=frame, first_ready_frame=battle_start_frame,
-                                      **state_details(local_state))
-                        battle_started = True
-                        local_samples.clear()
-                        remote_samples.clear()
+                    else:
+                        battle_start_frame = None
                 write_pair(pine, frame, p1, p2, tick_clock)
                 published = frame
                 if log is not None:
@@ -386,6 +417,7 @@ def run_session(conn, pine, guest, cancelled, delay, on_connected, on_waiting, l
                 mark_requested.clear()
                 log.snapshot("desync_marker", pine, captured, remote_frame, published,
                              recent_inputs=list(log.recent))
+                log.capture_rng_trace(pine, "desync_marker", captured)
     finally:
         try:
             if pine.game_crc().upper() == f"{CRC:08X}" and pine.read(SIGNATURE, 4) == SIGNATURE_WORD:
