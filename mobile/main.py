@@ -1080,7 +1080,10 @@ class MobileApp(App):
             self.refresh_host()
 
     def download_update(self):
-        if not self.available_release or not self.update_allowed(self.download_update):
+        if not self.available_release:
+            return
+        if self.update_wait or self.busy:
+            self.say('Espera a que termine la consulta actual.')
             return
         from updates import download_update
         release = self.available_release
@@ -1106,6 +1109,7 @@ class MobileApp(App):
             return
         from updates import install_update
         try:
+            self.persist()
             self.say(install_update(self.user_data_dir))
         except Exception as error:
             self.say(str(error))

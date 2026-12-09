@@ -20,6 +20,13 @@ def apk_bytes():
 
 
 class AndroidUpdateTests(unittest.TestCase):
+    def test_finished_session_allows_update_even_with_pine_open(self):
+        with patch('mobile.updates.socket.create_connection') as connect:
+            for phase in ('stopped', 'error'):
+                with self.subTest(phase=phase):
+                    self.assertTrue(emulator_closed_for_update({'phase': phase}, 28011))
+        connect.assert_not_called()
+
     def test_recent_playing_session_is_not_interrupted(self):
         with patch('mobile.updates.socket.create_connection') as connect:
             self.assertFalse(emulator_closed_for_update({'phase': 'playing', 'time': 95}, 28011, now=100))

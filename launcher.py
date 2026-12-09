@@ -113,6 +113,10 @@ class Launcher(tk.Tk):
         height = min(740, self.winfo_screenheight() - 92)
         self.geometry(f"{width}x{height}")
         self.minsize(min(980, width), min(540, height))
+        if self.tk.call("tk", "windowingsystem") == "x11":
+            self.attributes("-zoomed", True)
+        else:
+            self.state("zoomed")
         self.configure(bg=BG)
         cfg = core.load_config()
         cfg["hill_url"] = DEFAULT_URL
@@ -904,7 +908,7 @@ class Launcher(tk.Tk):
         artwork = None
         loaded_id = None
         layers = []
-        for frame in (head, body, *columns):
+        for frame in (head, *head.artwork_columns, body, *columns):
             layer = tk.Label(frame, bd=0, highlightthickness=0, bg=BG)
             layer.place(x=0, y=0, relwidth=1, relheight=1, bordermode="outside")
             layer.lower()
@@ -998,9 +1002,152 @@ class Launcher(tk.Tk):
         self._redraw_background = schedule
         schedule()
 
+    @staticmethod
+    def _fetch_header_poster(kind, item_id=None):
+        maximum = 1024 * 1024
+        url = f"{DEFAULT_URL}/api/netplay/store/news/header/{kind}/"
+        if item_id is not None:
+            url += f"?id={item_id}"
+        request = Request(url, headers={"User-Agent": UA})
+        opener = build_opener(NoRedirect(), HTTPSHandler(context=ssl_context()))
+        with opener.open(request, timeout=8) as response:
+            if response.headers.get("X-Netplay-News-Kind") != kind:
+                return None
+            data = response.read(maximum + 1)
+        if len(data) > maximum:
+            return None
+        with Image.open(io.BytesIO(data), formats=("JPEG",)) as source:
+            if source.width <= 960 and source.height <= 600:
+                return source.copy()
+        return None
+
+    def _rotate_header_news(self, poster, show_image):
+        league = ("league", None)
+        entries = []
+        cache = {}
+        pending = set()
+        current = None
+        rotation_job = refresh_job = None
+        press_x = None
+
+        def stop_rotation():
+            nonlocal rotation_job
+            if rotation_job is not None:
+                poster.after_cancel(rotation_job)
+                rotation_job = None
+
+        def schedule_rotation():
+            nonlocal rotation_job
+            stop_rotation()
+            if len(entries) > 1 and press_x is None:
+                rotation_job = poster.after(8000, lambda: move(1))
+
+        def fetch(entry, direction):
+            if entry in pending:
+                return
+            pending.add(entry)
+
+            def downloaded(image, _error):
+                pending.remove(entry)
+                if entry not in entries:
+                    return
+                if image is not None:
+                    cache[entry] = image
+                if entry == current:
+                    show_image(image, direction)
+
+            self._window_task(poster, lambda: self._fetch_header_poster(*entry), downloaded)
+
+        def select(entry, direction=0):
+            nonlocal current
+            current = entry
+            if entry in cache:
+                show_image(cache[entry], direction)
+            else:
+                show_image(None)
+                fetch(entry, direction)
+            schedule_rotation()
+            if len(entries) > 1:
+                index = entries.index(entry)
+                for neighbor in (entries[(index + 1) % len(entries)], entries[index - 1]):
+                    if neighbor not in cache:
+                        fetch(neighbor, 0)
+
+        def move(direction):
+            if len(entries) > 1:
+                select(entries[(entries.index(current) + direction) % len(entries)], direction)
+
+        def press(event):
+            nonlocal press_x
+            press_x = event.x_root
+            stop_rotation()
+
+        def release(event):
+            nonlocal press_x
+            if press_x is not None:
+                direction = -1 if event.x_root - press_x <= -16 else 1
+                press_x = None
+                move(direction)
+
+        def fetch_catalog():
+            result = api_call(DEFAULT_URL, "GET", "/api/netplay/store/news/header/update/list/",
+                              follow_redirects=False)
+            try:
+                image = self._fetch_header_poster(*league)
+            except HTTPError as error:
+                if error.code != 404:
+                    raise
+                image = None
+            ids = [item_id for item_id in result["ids"] if type(item_id) is int and item_id > 0]
+            return image, ids
+
+        def refresh():
+            nonlocal refresh_job
+            refresh_job = None
+            self._window_task(poster, fetch_catalog, refreshed)
+
+        def refreshed(catalog, error):
+            nonlocal current, refresh_job
+            refresh_job = poster.after(8000, refresh)
+            if error is not None:
+                return
+            image, ids = catalog
+            previous_league = cache.get(league)
+            entries[:] = ([league] if image is not None else []) + [("update", item_id) for item_id in ids]
+            for entry in cache.keys() - set(entries):
+                del cache[entry]
+            if image is not None:
+                cache[league] = image
+            poster.configure(cursor="hand2" if len(entries) > 1 else "")
+            if not entries:
+                stop_rotation()
+                current = None
+                show_image(None)
+            elif current not in entries:
+                select(entries[0])
+            else:
+                if current == league and image != previous_league:
+                    show_image(image)
+                if len(entries) < 2 or rotation_job is None:
+                    schedule_rotation()
+
+        def stop(_event):
+            stop_rotation()
+            if refresh_job is not None:
+                poster.after_cancel(refresh_job)
+
+        poster.bind("<ButtonPress-1>", press, add="+")
+        poster.bind("<ButtonRelease-1>", release, add="+")
+        poster.bind("<ButtonRelease-3>", lambda _event: move(-1), add="+")
+        poster.bind("<Destroy>", stop, add="+")
+        refresh()
+
     def _header(self):
-        head = tk.Frame(self, bg=BG, padx=22, pady=14)
+        head = tk.Frame(self, bg=BG, padx=22, pady=34)
         head.pack(fill="x")
+        head.artwork_columns = ()
+        brand_parent = account_parent = head
+        poster = None
         title_font = tkfont.Font(font=("Segoe UI", 21, "bold"))
         subtitle_font = tkfont.Font(font=("Segoe UI", 8, "bold"))
         subtitle = tr("subtitle")
@@ -1015,11 +1162,77 @@ class Launcher(tk.Tk):
                 self._brand_logo = ImageTk.PhotoImage(logo, master=head)
             except OSError:
                 pass
+            head.configure(height=132)
+            brand_parent = tk.Frame(head, bg=BG)
+            account_parent = tk.Frame(head, bg=BG)
+            head.artwork_columns = (brand_parent, account_parent)
+            poster = tk.Canvas(head, bg=BG, bd=0, highlightthickness=0)
+            poster.image = None
+            slide_job = None
+
+            def place_poster(brand_width):
+                if poster.image is not None:
+                    poster.place(x=22 + brand_width + 20, rely=.5, anchor="w", bordermode="outside")
+
+            def stop_slide(_event=None):
+                nonlocal slide_job
+                if slide_job is not None:
+                    poster.after_cancel(slide_job)
+                    slide_job = None
+
+            def set_poster(artwork, direction=0):
+                stop_slide()
+                if artwork is None:
+                    poster.delete("all")
+                    poster.image = None
+                    poster.place_forget()
+                    brand_parent.place_configure(width=-22)
+                    account_parent.place_configure(width=-22)
+                    return
+                resample = getattr(Image, "Resampling", Image).LANCZOS
+                scale = min(124 / artwork.height, 280 / artwork.width)
+                size = (max(1, round(artwork.width * scale)), max(1, round(artwork.height * scale)))
+                previous = poster.image
+                poster.image = ImageTk.PhotoImage(artwork.resize(size, resample), master=poster)
+                poster.configure(width=size[0], height=size[1])
+                poster.delete("all")
+                center_x, center_y = size[0] / 2, size[1] / 2
+                incoming = poster.create_image(center_x, center_y, image=poster.image)
+                if previous is not None and direction:
+                    outgoing = poster.create_image(center_x, center_y, image=previous)
+                    poster.tag_raise(incoming)
+                    distance = -direction * (size[0] + previous.width()) / 2
+                    started = time.monotonic()
+
+                    def slide():
+                        nonlocal slide_job
+                        progress = min(1.0, (time.monotonic() - started) / 0.36)
+                        remaining = (1 - progress) ** 3
+                        poster.coords(outgoing, center_x - distance * (1 - remaining), center_y)
+                        poster.coords(incoming, center_x + distance * remaining, center_y)
+                        if progress < 1:
+                            slide_job = poster.after(16, slide)
+                        else:
+                            slide_job = None
+                            poster.delete(outgoing)
+
+                    slide()
+                half_width = (size[0] + 1) // 2
+                brand_parent.place_configure(width=-half_width - 20 - 22)
+                account_parent.place_configure(width=-half_width - 8 - 22)
+                place_poster(self.brand.winfo_width())
+
+            poster.bind("<Destroy>", stop_slide, add="+")
+
+            brand_parent.place(x=22, rely=.5, anchor="w", relwidth=.5, width=-22, height=64,
+                               bordermode="outside")
+            account_parent.place(relx=1, x=-22, rely=.5, anchor="e", relwidth=.5, width=-22,
+                                 height=64, bordermode="outside")
         if self._brand_logo is None and hasattr(self, "_app_icon"):
             self._brand_logo = self._app_icon.subsample(8, 8)
         title_x = self._brand_logo.width() + 16 if self._brand_logo else 18
         width = title_x + max(title_font.measure("UN5 NETPLAY"), subtitle_font.measure(subtitle)) + 4
-        self.brand = tk.Canvas(head, width=width, height=64, bg=BG, bd=0, highlightthickness=0)
+        self.brand = tk.Canvas(brand_parent, width=width, height=64, bg=BG, bd=0, highlightthickness=0)
         self.brand.pack(side="left")
         self.brand.create_image(0, 0, anchor="nw", tags="backdrop")
         if self._brand_logo:
@@ -1029,10 +1242,16 @@ class Launcher(tk.Tk):
         for text, y, font, color in (
             ("UN5 NETPLAY", 22, title_font, TEXT), (subtitle, 49, subtitle_font, TEXT),
         ):
-            self.brand.create_text(title_x + 1, y + 1, text=text, anchor="w", font=font, fill=BG)
-            self.brand.create_text(title_x, y, text=text, anchor="w", font=font, fill=color)
+            tag = "subtitle" if y == 49 else "title"
+            self.brand.create_text(title_x + 1, y + 1, text=text, anchor="w", font=font, fill=BG, tags=tag)
+            self.brand.create_text(title_x, y, text=text, anchor="w", font=font, fill=color, tags=tag)
+        self.brand.bind("<Configure>", lambda event: self.brand.itemconfigure(
+            "subtitle", width=max(1, event.width - title_x - 4)), add="+")
+        if poster is not None:
+            self.brand.bind("<Configure>", lambda event: place_poster(event.width), add="+")
+            self._rotate_header_news(poster, set_poster)
         self.brand.fonts = title_font, subtitle_font
-        self._account_strip(head)
+        self._account_strip(account_parent)
         return head
 
     # ---- faixa da conta (cabecalho)
@@ -1101,9 +1320,7 @@ class Launcher(tk.Tk):
         canvas.configure(width=width, height=height, cursor="hand2")
         canvas.pack(side="right")
         canvas.create_image(0, 0, anchor="nw", tags="backdrop")
-        _pill(canvas, width, height, PANEL, BORDER, tag="default_banner")
         banner = canvas.create_image(0, 0, anchor="nw")
-        canvas.tag_lower("default_banner", "avatar")
         canvas.tag_lower(banner, "avatar")
         canvas.tag_lower("backdrop")
         canvas.create_text(60, height // 2 - 8, anchor="w", fill=TEXT,
@@ -1139,7 +1356,16 @@ class Launcher(tk.Tk):
             else:
                 canvas.itemconfigure(banner, image="")
 
+        def resize(event):
+            canvas.delete("default_banner")
+            _pill(canvas, event.width, height, PANEL, BORDER, tag="default_banner")
+            canvas.tag_lower("default_banner", banner)
+            canvas.tag_raise("default_banner", "backdrop")
+            if frames:
+                canvas.itemconfigure("default_banner", state="hidden")
+
         canvas.show_frames = show_frames
+        canvas.bind("<Configure>", resize, add="+")
         canvas.bind("<Destroy>", stop, add="+")
         self._reload_account_banner()
         return True

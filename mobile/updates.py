@@ -14,8 +14,11 @@ else:
 
 
 def emulator_closed_for_update(state, fallback_port, *, now=None):
-    """A refused loopback connection can justify stopping an abandoned service."""
+    """Whether the Android service can be stopped to install an update."""
     phase = state.get('phase')
+    # The emulator can keep PINE open after Netplay has finished the session.
+    if phase in ('stopped', 'error'):
+        return True
     updated = state.get('time')
     now = time.time() if now is None else now
     age = now - updated if isinstance(updated, (int, float)) else None
