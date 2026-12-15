@@ -29,7 +29,7 @@ def show_notification(transport='direct', role='host', message=None, incoming=Fa
     if message is None:
         message = (tr('Coordinando turnos con Django') if role == 'koth'
                    else tr('Conectando como espectador…') if role == 'watch'
-                   else tr('Sala UN5 · esperando jugador 2') if transport == 'server'
+                   else tr('Sala UN5 · esperando jugador 2') if transport in ('server', 'quic')
                    else tr('Esperando jugador 2 · UDP 47400'))
     notification = (Builder(service, channel_id).setSmallIcon(service.getApplicationInfo().icon)
                     .setContentTitle('Naruto Netplay · ' + ({'host': 'Host P1', 'guest': tr('Cliente P2'), 'koth': 'KOTH', 'watch': tr('Espectador')}[role]))
@@ -68,7 +68,7 @@ def main():
 
     def report(state, message):
         room_id = config.get('room_id', '') if config.get('role') == 'guest' else ''
-        if config.get('transport') == 'server' and config.get('role', 'host') == 'host':
+        if config.get('transport') in ('server', 'quic') and config.get('role', 'host') == 'host':
             try:
                 room_id = json.loads((Path(config['directory']) / 'host-room.json').read_text()).get('room_id', '')
             except (OSError, ValueError):
@@ -109,7 +109,7 @@ def main():
                     with suppress(Exception):
                         show_notification(config.get('transport', 'direct'), config.get('role', 'host'), tr(message),
                                           incoming=phase == 'incoming')
-                elif line.startswith(('PvP:', 'ZeroTier: conexión agotada.')):
+                elif line.startswith(('PvP:', 'ZeroTier: conexión agotada.', 'failed:')):
                     terminal_message = line
                 elif line.startswith('ZeroTier:'):
                     report('waiting', line)
@@ -120,13 +120,15 @@ def main():
                     report('waiting', 'HOST P1 · UDP 47400\n' + line)
                 elif line.startswith('host: room '):
                     report('waiting', tr('HOST P1 · Sala publicada en el servidor UN5. Esperando jugador 2.'))
+                elif line == 'connection: QUIC directo':
+                    report('waiting', tr('Conexión QUIC directa'))
                 elif line.startswith('guest:'):
                     report('waiting', 'CLIENTE P2 · ' + line)
                 elif line.startswith('waiting for the other PC'):
                     report('waiting', tr('CLIENTE P2 · Conectando a P1. Mantén ARMSX2 visible y reanudado.')
                            if config.get('role') == 'guest' else
                            tr('HOST P1 · Esperando jugador 2. Mantén ARMSX2 visible y reanudado.')
-                           if config.get('transport') == 'server' else
+                           if config.get('transport') in ('server', 'quic') else
                            tr('HOST P1 · Esperando jugador 2 en UDP 47400. Mantén ARMSX2 visible y reanudado.'))
                 elif line.startswith('frame='):
                     report('playing', line)

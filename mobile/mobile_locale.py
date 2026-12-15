@@ -252,6 +252,8 @@ TRANSLATIONS = {
         'Movable floating control',
         'Controle flutuante móvel',
     ),
+    'Crear sala QUIC': ('Create QUIC room', 'Criar sala QUIC'),
+    'Conexión QUIC directa': ('Direct QUIC connection', 'Conexão QUIC direta'),
     'Crear partida como jugador 1': (
         'Host a match as player 1',
         'Criar partida como jogador 1',

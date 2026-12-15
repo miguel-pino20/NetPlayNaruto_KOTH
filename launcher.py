@@ -1742,8 +1742,11 @@ class Launcher(tk.Tk):
         panel.pack(side='top', fill='both', expand=True, pady=(0, 13))
         if not casual:
             panel.refresh()
-        self.start_btn.configure(text=tr('koth.join' if mode == 'koth' else 'nav.zt_host' if direct else 'nav.net_host'))
-        self.rooms_hint.configure(text=tr('rooms.zt_hint' if direct else 'rooms.join_hint'))
+        transport = self.casual_transport.get()
+        host_label = {'zerotier': 'nav.zt_host', 'quic': 'nav.quic_host'}.get(transport, 'nav.net_host')
+        rooms_hint = {'zerotier': 'rooms.zt_hint', 'quic': 'rooms.quic_hint'}.get(transport, 'rooms.join_hint')
+        self.start_btn.configure(text=tr('koth.join' if mode == 'koth' else host_label))
+        self.rooms_hint.configure(text=tr(rooms_hint))
         if direct:
             self.zt_room_actions.pack(side="right", before=self.rooms_status, padx=(10, 0))
         else:

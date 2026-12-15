@@ -75,7 +75,6 @@ class MobileApp(App):
             self.koth_url = DEFAULT_URL
         self.language = set_language(self.prefs.get('language'))
         self.localized_widgets = WeakKeyDictionary()
-        self.changing_language = False
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mobile-api')
         self.store_preview_worker = ThreadPoolExecutor(max_workers=3, thread_name_prefix='store-preview')
         self.busy = False
@@ -185,7 +184,10 @@ class MobileApp(App):
         self.overlay = Switch(active=bool(self.prefs.get('overlay', True)), size_hint_x=0.3)
         row.add_widget(self.overlay)
         host.add_widget(row)
-        self.button(host, 'Crear partida como jugador 1', self.start_host).background_color = (.22, .39, .78, 1)
+        self.host_button = self.button(host, 'Crear partida como jugador 1', self.start_host)
+        self.host_button.background_color = (.22, .39, .78, 1)
+        self.host_transport.bind(text=self.update_host_button)
+        self.update_host_button(self.host_transport, self.host_transport.text)
         spectator_row = BoxLayout(size_hint_y=None, height=dp(42))
         spectator_row.add_widget(self.label('Permitir espectadores', 42, 14))
         self.pvp_spectator_switch = Switch(active=True, size_hint_x=.3)
@@ -234,10 +236,10 @@ class MobileApp(App):
         self.rooms_box.bind(minimum_height=self.rooms_box.setter('height'))
         self.label_in(self.rooms_box, 'Pulsa Actualizar salas para buscar jugadores.', 14, 50)
         self.server_box.add_widget(self.rooms_box)
-        self.client_transport.bind(text=self.on_transport_change)
-        self.on_transport_change(self.client_transport, self.client_transport.text)
         self.relay_join_button = self.button(self.server_box, 'Conectar como jugador 2', self.start_client)
         self.relay_join_button.disabled = True
+        self.client_transport.bind(text=self.on_transport_change)
+        self.on_transport_change(self.client_transport, self.client_transport.text)
         self.button(self.server_box, 'Observar sala seleccionada', self.watch_selected_relay_room)
         self.restart_buttons['guest'] = self.button(client, 'Solicitar reinicio', self.request_pvp_restart)
         self.restart_buttons['guest'].disabled = True
@@ -893,17 +895,18 @@ class MobileApp(App):
             self.set_text(self.status, str(message)[:1400], **values)
 
     def transport_spinner(self, mode):
-        values = self.transport_labels()
-        return Spinner(text=values[1] if mode == 'direct' else values[0], values=values,
+        values = ('Netplay', 'ZeroTier', 'QUIC')
+        label = {'direct': 'ZeroTier', 'quic': 'QUIC'}.get(mode, 'Netplay')
+        return Spinner(text=label, values=values,
                        size_hint_y=None, height=dp(48))
 
     @staticmethod
-    def transport_labels():
-        return 'Netplay', 'ZeroTier'
-
-    @staticmethod
     def transport_mode(spinner):
-        return 'direct' if spinner.text == spinner.values[1] else 'server'
+        return {'ZeroTier': 'direct', 'QUIC': 'quic'}.get(spinner.text, 'server')
+
+    def update_host_button(self, spinner, _):
+        label = 'Crear sala QUIC' if self.transport_mode(spinner) == 'quic' else 'Crear partida como jugador 1'
+        self.set_text(self.host_button, label)
 
     def change_language(self, _, text):
         from appdata import write_json
@@ -913,14 +916,6 @@ class MobileApp(App):
         for widget, (property_name, message, values) in list(self.localized_widgets.items()):
             setattr(widget, property_name, tr(message, **values))
         self.update_export_options()
-        self.changing_language = True
-        try:
-            for spinner in (self.host_transport, self.client_transport):
-                mode = self.transport_mode(spinner)
-                spinner.values = self.transport_labels()
-                spinner.text = spinner.values[1] if mode == 'direct' else spinner.values[0]
-        finally:
-            self.changing_language = False
         self.refresh_host()
 
     def run_job(self, job, success):
@@ -1846,8 +1841,8 @@ class MobileApp(App):
                 address = validate_address(address)
             game = self.game.text if role == 'host' else self.client_game.text
             host_ip = resolve_zerotier_host(room_ip or self.host_ip.text, address) if role == 'guest' and transport == 'direct' else ''
-            room_id = self.selected_room_id if role == 'guest' and transport == 'server' else ''
-            if role == 'guest' and transport == 'server':
+            room_id = self.selected_room_id if role == 'guest' and transport != 'direct' else ''
+            if role == 'guest' and transport != 'direct':
                 if not room_id:
                     raise ValueError(tr('Selecciona una sala de la lista.'))
                 if not self.account.session:
@@ -1858,7 +1853,7 @@ class MobileApp(App):
             return
         config = {'directory': self.user_data_dir, 'game': game, 'pine_slot': slot,
                   'address': address, 'transport': transport, 'role': role, 'host_ip': host_ip, 'room_id': room_id,
-                  'nick': (self.account.account or {}).get('nick') or (('Android P1' if role == 'host' else 'Android P2') if transport == 'server' else ('Player1' if role == 'host' else 'Player2')),
+                  'nick': (self.account.account or {}).get('nick') or (('Android P1' if role == 'host' else 'Android P2') if transport != 'direct' else ('Player1' if role == 'host' else 'Player2')),
                   'spectators': self.pvp_spectator_switch.active,
                   'overlay': self.overlay.active, 'announce_zerotier': role == 'host' and transport == 'direct' and bool(address),
                   'stop_file': str(Path(self.user_data_dir) / 'host.stop')}
@@ -1958,10 +1953,19 @@ class MobileApp(App):
         self.persist()
     
     def refresh_rooms(self):
-        from netlink import Api, DEFAULT_API_URL, is_quic_room
+        from netlink import Api, DEFAULT_API_URL, QUIC_ROOM_PREFIX, is_quic_room, quic_room_api
+        mode = self.transport_mode(self.client_transport)
+        quic = mode == 'quic'
+        api = quic_room_api(DEFAULT_API_URL) if quic else Api(DEFAULT_API_URL)
+
         def show(rooms):
+            current_mode = self.transport_mode(self.client_transport)
+            if current_mode != mode:
+                if current_mode != 'direct':
+                    self.refresh_rooms()
+                return
             visible_rooms = [room for room in rooms if room.get('status') in ('waiting', 'playing')
-                             and not is_quic_room(room)][:30]
+                             and is_quic_room(room) == quic][:30]
             if not any(room['id'] == self.selected_room_id for room in visible_rooms):
                 self.selected_room_id = ''
                 self.selected_pvp_room = None
@@ -1973,7 +1977,10 @@ class MobileApp(App):
                 selected = room['id'] == self.selected_room_id
                 if selected:
                     self.select_client_room(room)
-                label = f"{room['id']} · {room.get('nick', 'P1')} · {room.get('game', '').upper()}"
+                nick = room.get('nick', 'P1')
+                if quic:
+                    nick = nick.removeprefix(QUIC_ROOM_PREFIX)
+                label = f"{room['id']} · {nick} · {room.get('game', '').upper()}"
                 if room.get('status') == 'playing':
                     label += ' · ' + tr('Partida activa.')
                 button = ToggleButton(text=label, group=self.rooms_box, allow_no_selection=False,
@@ -1982,7 +1989,7 @@ class MobileApp(App):
                 button.bind(on_release=lambda _, choice=room: self.select_client_room(choice))
                 self.rooms_box.add_widget(button)
             self.say('Salas disponibles: {count}', count=len(visible_rooms))
-        self.run_job(lambda: Api(DEFAULT_API_URL).list_rooms(), show)
+        self.run_job(api.list_rooms, show)
 
     def select_client_room(self, room):
         self.selected_room_id = room['id']
@@ -2057,12 +2064,14 @@ class MobileApp(App):
         self.run_job(export, self.say)
 
     def open_client_role(self):
-        if self.transport_mode(self.client_transport) == 'server' and not self.busy:
+        if self.transport_mode(self.client_transport) != 'direct' and not self.busy:
             self.refresh_rooms()
 
     def on_transport_change(self, spinner, _):
-        if self.changing_language:
-            return
+        self.selected_room_id = ''
+        self.selected_pvp_room = None
+        self.relay_join_button.disabled = True
+        self.rooms_box.clear_widgets()
         self.transport_container.clear_widgets()
 
         if self.transport_mode(spinner) == 'direct':

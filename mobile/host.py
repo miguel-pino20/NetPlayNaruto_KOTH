@@ -94,7 +94,7 @@ def session_arguments(config):
     from netlink import DEFAULT_SERVER, DEFAULT_API_URL
     state, symbols = paths(config['directory'], config['game'])
     transport = config.get('transport', 'direct')
-    if transport not in ('direct', 'server'):
+    if transport not in ('direct', 'server', 'quic'):
         raise ValueError(tr('Modo de conexión desconocido.'))
     role = config.get('role', 'host')
     if role not in ('host', 'guest', 'watch'):
@@ -109,17 +109,18 @@ def session_arguments(config):
             role, '--state', str(state), '--delay', '3', '--auto-delay',
             '--nick', config.get('nick', 'Player1')]
     args += ['--port', '47400'] if role == 'host' else ['--bind-port', '0']
-    if config.get('spectators') and not config.get('fixture') and (role == 'host' or transport == 'server'):
+    if config.get('spectators') and not config.get('fixture') and (role == 'host' or transport != 'direct'):
         args += ['--pvp-spectators', config['game']]
-        if transport == 'server' and config.get('address'):
+        if transport != 'direct' and config.get('address'):
             args += ['--pvp-spectator-address', config['address']]
     if role == 'host':
         if transport == 'direct' and config.get('address') and config.get('announce_zerotier') and not config.get('fixture'):
             args += ['--announce-zerotier', config['game'], '--share-zerotier-state']
         else:
             args += ['--no-announce']
-    if transport == 'server':
-        args += ['--server', DEFAULT_SERVER, '--api-url', DEFAULT_API_URL, '--relay-only']
+    if transport != 'direct':
+        args += ['--server', DEFAULT_SERVER, '--api-url', DEFAULT_API_URL]
+        args.append('--quic' if transport == 'quic' else '--relay-only')
         if role == 'host':
             return args + ['--room-file', str(Path(config['directory']) / 'host-room.json')]
         room = str(config.get('room_id', '')).strip()
@@ -217,7 +218,7 @@ def run_host(config, report):
     state, symbols = paths(config['directory'], config['game'])
     if not state.is_file() or not symbols.is_file():
         raise ValueError(tr('Prepara primero los archivos compartidos.'))
-    if config.get('transport') == 'server':
+    if config.get('transport') in ('server', 'quic'):
         from appdata import load_session, clear_session
         from discord_auth import api_call, AccountError, account_game_nick
         token, account = load_session()
@@ -236,8 +237,9 @@ def run_host(config, report):
             if config.get('role') == 'guest':
                 raise ValueError(tr('Inicia sesión con Discord para entrar al servidor principal.'))
         if config.get('role') == 'guest':
-            from netlink import Api, DEFAULT_API_URL
-            room = Api(DEFAULT_API_URL).get_room(config['room_id'])
+            from netlink import Api, DEFAULT_API_URL, quic_room_api
+            api = quic_room_api(DEFAULT_API_URL) if config['transport'] == 'quic' else Api(DEFAULT_API_URL)
+            room = api.get_room(config['room_id'])
             if room.get('tag') != file_tag(state):
                 raise ValueError(tr('La sala no usa el estado del juego seleccionado.'))
     else:

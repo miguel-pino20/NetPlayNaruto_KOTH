@@ -29,14 +29,19 @@ el **slot 1 de ARMSX2** antes de jugar.
    (índice PINE 0). En el Infinix de pruebas se instaló por USB. La descarga a la
    carpeta privada de Netplay no lo instala en ARMSX2.
 3. Host P1 crea la partida; Cliente P2 selecciona Directo/ZeroTier e introduce
-   la IP del host, o Servidor UN5 y elige una sala del listado. El servidor
-   principal exige autorización de Discord para entrar como cliente.
+   la IP del host, o elige **Netplay** o **QUIC** y selecciona una sala del listado.
+   El servidor principal exige autorización de Discord para entrar como cliente.
 4. La app descarga y verifica estado y símbolos privados si faltan o cambiaron.
    Si ya existe una copia válida, la reutiliza. Abre ARMSX2 y pide Reanudar.
 5. Prepara los puertos virtuales como DualShock2 si estaban desconectados,
    carga el slot 1 y valida la firma NetPad antes de conectar.
 6. Para ZeroTier, ambos dispositivos deben estar autorizados en la misma red.
    El cliente introduce la IP ZeroTier del host. El relay principal usa sus salas.
+
+En **QUIC**, ambos jugadores seleccionan el mismo transporte. P1 pulsa **Crear sala
+QUIC** y P2 selecciona esa sala. Android y PC pueden compartir salas QUIC.
+Si las redes impiden la conexión directa, el intento termina y puedes crear otra
+sala usando Netplay.
 
 **Instalación automática pendiente:** las propuestas 0.4.1/0.4.2 fueron rechazadas
 al probar ARMSX2 2.9.3. Descargar y exportar funciona, pero PINE no permite
@@ -101,7 +106,8 @@ Android; en Linux se sigue usando el launcher de escritorio.
 ## Compilar APK
 
 Requiere JDK compatible, compilador C/C++, make, autoconf, automake, libtool,
-cmake, pkg-config, git, zip/unzip y dependencias. La primera compilación descarga
+cmake, pkg-config, git, zip/unzip y Rust con `rustup` disponible en PATH para las
+dependencias de QUIC. La primera compilación descarga
 SDK/NDK y requiere varios GB. En este equipo las herramientas faltantes se
 prepararon localmente en `.toolchain/`; esa carpeta no se versiona.
 

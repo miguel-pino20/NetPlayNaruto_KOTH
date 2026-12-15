@@ -244,6 +244,27 @@ class MobileHostTests(unittest.TestCase):
         self.assertNotIn('--bind-address', args)
         self.assertEqual(args[args.index('--room-file') + 1], '/private/mobile/host-room.json')
 
+    def test_quic_host_and_guest_use_the_shared_online_transport(self):
+        from mobile.host import session_arguments
+        from netplay import main
+
+        for role in ('host', 'guest'):
+            config = {'directory': '/private/mobile', 'game': 'un6', 'pine_slot': 28011,
+                      'stop_file': '/private/mobile/host.stop', 'transport': 'quic',
+                      'room_id': 'abc123', 'role': role}
+            with self.subTest(role=role), patch('netplay.cmd_play') as play:
+                main(session_arguments(config))
+                args, is_host = play.call_args.args
+                self.assertEqual(is_host, role == 'host')
+                self.assertTrue(args.server)
+                self.assertTrue(args.quic)
+                self.assertFalse(args.relay_only)
+                if is_host:
+                    self.assertTrue(args.room_file.endswith('/host-room.json'))
+                else:
+                    self.assertEqual(args.room, 'abc123')
+                    self.assertTrue(args.fetch_state)
+
     def test_host_rejects_invalid_game_before_accessing_emulator(self):
         from mobile.host import paths
         with self.assertRaises(ValueError):
