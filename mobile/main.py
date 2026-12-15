@@ -1958,9 +1958,10 @@ class MobileApp(App):
         self.persist()
     
     def refresh_rooms(self):
-        from netlink import Api, DEFAULT_API_URL
+        from netlink import Api, DEFAULT_API_URL, is_quic_room
         def show(rooms):
-            visible_rooms = [room for room in rooms if room.get('status') in ('waiting', 'playing')][:30]
+            visible_rooms = [room for room in rooms if room.get('status') in ('waiting', 'playing')
+                             and not is_quic_room(room)][:30]
             if not any(room['id'] == self.selected_room_id for room in visible_rooms):
                 self.selected_room_id = ''
                 self.selected_pvp_room = None

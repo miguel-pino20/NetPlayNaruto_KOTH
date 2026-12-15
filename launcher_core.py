@@ -52,7 +52,7 @@ import urllib.request
 from pathlib import Path
 
 from i18n import tr
-from netlink import DEFAULT_SERVER, DEFAULT_API_URL, UN6_ORIGINAL_STATE_TAG, UN6_ORIGINAL_SYMBOLS_TAG, default_file
+from netlink import DEFAULT_SERVER, DEFAULT_API_URL, UN6_ORIGINAL_STATE_TAG, UN6_ORIGINAL_SYMBOLS_TAG, default_file, quic_room_api
 from appdata import CONFIG_FILE, DATA_DIR, STATE_NAME, STATE_PATH, SYMBOLS_PATH, write_json      # noqa: F401
 from discord_auth import (UA, ssl_context, AccountError, DiscordMixin, account_game_nick, api_call,   # noqa: F401
                           fetch_avatar)
@@ -403,6 +403,8 @@ def make_args(cfg: dict, action: str, state_path=None):
     if direct:
         return args + zerotier_args(cfg, action)
     args += ["--server", SERVER_ADDR, "--api-url", SERVER_URL]
+    if cfg.get('transport') == 'quic':
+        args.append('--quic')
     if action == "host":
         if cfg.get("ignore_desync", False):              # so o host detecta desync
             args.append("--ignore-desync")
@@ -611,19 +613,22 @@ class Backend(DiscordMixin):
         threading.Thread(target=work, daemon=True).start()
 
     # ---------------------------------------------------------------- salas do servidor online
-    def poll_rooms(self):
+    def poll_rooms(self, quic=False):
         """Chame com frequencia: a cada 3 s consulta o servidor (em thread) e atualiza online_rooms/online_error.
         online_rooms e SUBSTITUIDA (nunca editada) a cada resposta: quem compara por identidade sabe que mudou.
         Cada sala traz {id, nick, delay, tag, status, players:{host, guest}, phase, ping, elapsed, fetched}."""
-        if self._online_busy or time.monotonic() - self._online_at < 3.0:
+        if self._online_busy or (getattr(self, '_online_quic', False) == quic
+                                 and time.monotonic() - self._online_at < 3.0):
             return
+        self._online_quic = quic
         self._online_at, self._online_busy = time.monotonic(), True
 
         def work():
             try:
-                data = api_call(SERVER_URL, "GET", "/rooms", timeout=4.0)
+                rooms = (quic_room_api(SERVER_URL, timeout=4).list_rooms() if quic else
+                         api_call(SERVER_URL, "GET", "/rooms", timeout=4.0).get("rooms", []))
                 now = time.monotonic()
-                self.online_rooms = [dict(r, fetched=now) for r in data.get("rooms", []) if isinstance(r, dict) and r.get("game", "un5") in ("un5", "un6")]
+                self.online_rooms = [dict(r, fetched=now) for r in rooms if isinstance(r, dict) and r.get("game", "un5") in ("un5", "un6")]
                 self.online_error = ""
             except Exception as exc:                      # noqa: BLE001 - mostrado no card Rooms
                 self.online_rooms, self.online_error = [], str(exc)

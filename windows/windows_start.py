@@ -50,6 +50,8 @@ def self_test():
     import certifi
     import ssl
     import launcher
+    from quic_link import QuicLink
+    QuicLink(True, b"selftest")
     assert Path(tkinter.Tcl().eval("info library")).is_dir()
     ssl.create_default_context(cafile=certifi.where())
     # Exercise the exact frozen-executable dispatch that HOST/GUEST/KOTH use.

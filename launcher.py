@@ -48,6 +48,7 @@ from i18n import has, tr
 from koth_client import DEFAULT_URL, KOTH_STATES, event_for_ticket, game_downloads
 from launcher_account import DiscordDialog, FightHistory, ProfileDialog, StoreView
 from launcher_core import SERVER_ADDR
+from netlink import QUIC_ROOM_PREFIX, is_quic_room
 from launcher_koth import KothPanel
 from launcher_tournaments import TournamentPanel
 from launcher_theme import (ACCENT, ACCENT_HI, BG, BLUE, BORDER, COLORS, DIM, GREEN, MUTED, ON_ACCENT, PANEL, RED, TEXT, WARN,
@@ -1481,7 +1482,7 @@ class Launcher(tk.Tk):
 
         self.casual_box = tk.Frame(inner, bg=PANEL)
         self.casual_box.pack(fill='x')
-        Segmented(self.casual_box, [('netplay', 'Netplay'), ('zerotier', 'ZeroTier')], self.casual_transport,
+        Segmented(self.casual_box, [('netplay', 'Netplay'), ('quic', 'QUIC'), ('zerotier', 'ZeroTier')], self.casual_transport,
                   self._change_transport).pack(fill='x', pady=(8, 0))
         game_row = tk.Frame(self.casual_box, bg=PANEL)
         game_row.pack(fill="x", pady=(8, 0))
@@ -1981,7 +1982,10 @@ class Launcher(tk.Tk):
             time_txt = "—"
         values = (GUEST_PAD + (guest.get("nick") or "—"), ping_txt, status.upper(), time_txt,
                   str(r.get("game") or "—").upper())
-        return (host.get("nick") or r.get("nick") or "?", self._avatar_image(host.get("avatar_url")), values, ())
+        name = host.get("nick") or r.get("nick") or "?"
+        if is_quic_room(r):
+            name = name.removeprefix(QUIC_ROOM_PREFIX)
+        return (name, self._avatar_image(host.get("avatar_url")), values, ())
 
     def _guest_img(self, r):
         """Avatar do guest da sala, ou None se a sala nao tem guest."""
@@ -2083,8 +2087,10 @@ class Launcher(tk.Tk):
             address = self.v['zerotier_address'].get().strip()
             found, error = self._local_rooms(address)
         else:
-            self.backend.poll_rooms()
+            quic = self.casual_transport.get() == 'quic'
+            self.backend.poll_rooms(quic)
             found, error = self.backend.online_rooms, self.backend.online_error
+            found = [room for room in found if is_quic_room(room) == quic]
         self.rooms_data = {r["id"]: r for r in found}
         ids = [r["id"] for r in found]
         tree = self.rooms_tree
@@ -2694,7 +2700,8 @@ class Launcher(tk.Tk):
             return self._start_direct(cfg, role, tr('zt.title'), announced_tag=room.get('tag') if room else None)
 
         self.v["room_id"].set(room["id"] if room else "")
-        self._sync_for_match(lambda: self._launch(role), sync=lambda: self.backend.sync_default(self.game))
+        transport = self.casual_transport.get()
+        self._sync_for_match(lambda: self._launch(role, transport), sync=lambda: self.backend.sync_default(self.game))
 
     def _sync_for_match(self, launch, *, sync=None):
         self._after_sync = launch
@@ -2707,19 +2714,19 @@ class Launcher(tk.Tk):
         else:
             sync()
 
-    def _launch(self, role):
+    def _launch(self, role, transport='netplay'):
         if role == "guest":                               # the server decides first (same IP / same account)
             self._log(tr("run.permission"), "info")
             self._set_status("LOADING", BLUE)
             self._set_buttons(True)
             self.stop_btn.configure(state="disabled")
-            self._after_allow = lambda: self._launch_now(role)
+            self._after_allow = lambda: self._launch_now(role, transport)
             self.backend.check_join(self.v["room_id"].get())
             return
-        self._launch_now(role)
+        self._launch_now(role, transport)
 
-    def _launch_now(self, role):
-        cfg = self.cfg()
+    def _launch_now(self, role, transport='netplay'):
+        cfg = {**self.cfg(), 'transport': transport}
         try:
             args = core.make_args(cfg, role, cfg["state_file"])
         except ValueError as error:

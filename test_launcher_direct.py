@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import launcher_core as core
 import netlink
@@ -44,6 +44,27 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertEqual(parsed.connect, '192.168.195.237:47400')
         self.assertEqual(parsed.bind_port, 0)
         self.assertFalse(parsed.fetch_state)
+
+    def test_quic_launcher_command_uses_online_room_services(self):
+        cfg = {**self.cfg, 'transport': 'quic', 'room_id': 'abc123'}
+        for role in ('host', 'guest'):
+            with self.subTest(role=role), patch('netplay.cmd_play', return_value=0) as play:
+                netplay.main(core.make_args(cfg, role, self.state))
+                args, is_host = play.call_args.args
+                self.assertTrue(args.quic)
+                self.assertEqual(args.server, core.SERVER_ADDR)
+                self.assertEqual(is_host, role == 'host')
+
+    def test_quic_tourney_poll_places_token_in_header(self):
+        with patch.dict('os.environ', {'UN5_QUIC_TOURNEY_URL': 'https://tourney.example'}):
+            api = netlink.quic_room_api(netlink.DEFAULT_API_URL)
+        connection = Mock()
+        connection.getresponse.return_value.status = 200
+        connection.getresponse.return_value.read.return_value = b'{"guest":null}'
+        with patch.object(api, '_conn', return_value=connection):
+            self.assertEqual(api.poll('abc123', '1234abcd', 'waiting'), {'guest': None})
+        connection.request.assert_called_once_with('GET', '/api/netplay/quic/rooms/abc123/poll?status=waiting',
+                                                   body=None, headers={'X-UN5-Room-Token': '1234abcd'})
 
     def test_launcher_receives_restart_status_from_the_current_worker(self):
         backend = core.Backend()

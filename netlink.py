@@ -12,7 +12,7 @@ import socket
 import ssl
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 MAGIC = b"UN5\xfe"
 DEFAULT_PORT = 47500
@@ -20,6 +20,20 @@ DEFAULT_SERVER = '137.131.158.54:47500'
 DEFAULT_API_URL = 'https://un5netplay.duckdns.org'
 UN6_ORIGINAL_STATE_TAG = '613a17e2973ea6a8'
 UN6_ORIGINAL_SYMBOLS_TAG = 'e785298325987dad'
+QUIC_ROOM_PREFIX = 'QUIC-'
+QUIC_TOURNEY_URL = 'https://narutimateonline.servegame.com'
+
+
+def quic_room_api(default_url, timeout=8.0):
+    coordinator = Api(default_url, timeout=timeout)
+    tourney = os.environ.get('UN5_QUIC_TOURNEY_URL', QUIC_TOURNEY_URL).strip()
+    if tourney:
+        return Api(tourney, timeout=timeout, prefix='/api/netplay/quic', coordinator=coordinator)
+    return coordinator
+
+
+def is_quic_room(room):
+    return str(room.get('nick', '')).startswith(QUIC_ROOM_PREFIX)
 
 
 def default_file(api_url, game, kind, metadata):
@@ -201,10 +215,12 @@ class _Progress:
 
 
 class Api:
-    def __init__(self, server, timeout=8.0):
+    def __init__(self, server, timeout=8.0, prefix="", coordinator=None):
         self.https = str(server or "").strip().lower().startswith("https://")
         self.host, self.port = parse_server(server, 443 if self.https else DEFAULT_PORT)
         self.timeout = timeout
+        self.prefix = prefix
+        self.coordinator = coordinator
 
     def _conn(self, timeout=None):
         if self.https:
@@ -212,11 +228,14 @@ class Api:
                                                context=ssl_context(self.host, self.port))
         return http.client.HTTPConnection(self.host, self.port, timeout=timeout or self.timeout)
 
-    def _req(self, method, path, body=None):
+    def _req(self, method, path, body=None, headers=None):
         conn = self._conn()
         try:
             data = json.dumps(body).encode("utf-8") if body is not None else None
-            conn.request(method, path, body=data, headers={"Content-Type": "application/json"} if data else {})
+            headers = dict(headers or {})
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            conn.request(method, self.prefix + path, body=data, headers=headers)
             resp = conn.getresponse()
             raw = resp.read()
         except (OSError, http.client.HTTPException) as error:
@@ -239,16 +258,27 @@ class Api:
         return self._req("GET", f"/rooms/{quote(room_id)}")
 
     def create_room(self, nick, delay, tag, sym, addr, lan):
-        return self._req("POST", "/rooms", dict(nick=nick, delay=delay, tag=tag, sym=sym, addr=list(addr), lan=lan))
+        # The rendezvous service validates the peer address against the HTTP client.
+        api = self.coordinator or self
+        return api._req("POST", "/rooms", dict(nick=nick, delay=delay, tag=tag, sym=sym, addr=list(addr), lan=lan))
 
     def poll(self, room_id, token, status):
-        return self._req("GET", f"/rooms/{quote(room_id)}/poll?token={token}&status={status}")
+        return self._room_request("GET", f"/rooms/{quote(room_id)}/poll", token, status=status)
 
     def join_room(self, room_id, nick, addr, lan):
-        return self._req("POST", f"/rooms/{quote(room_id)}/join", dict(nick=nick, addr=list(addr), lan=lan))
+        api = self.coordinator or self
+        return api._req("POST", f"/rooms/{quote(room_id)}/join", dict(nick=nick, addr=list(addr), lan=lan))
 
     def close_room(self, room_id, token):
-        return self._req("DELETE", f"/rooms/{quote(room_id)}?token={token}")
+        return self._room_request("DELETE", f"/rooms/{quote(room_id)}", token)
+
+    def _room_request(self, method, path, token, **query):
+        if self.prefix:
+            if query:
+                path += "?" + urlencode(query)
+            return self._req(method, path, headers={"X-UN5-Room-Token": token})
+        query = {"token": token, **query}
+        return self._req(method, path + "?" + urlencode(query))
 
     # files (content addressed: the name is the first 16 hex digits of the sha256)
     def blob_has(self, tag):

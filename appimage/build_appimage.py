@@ -71,18 +71,20 @@ def main():
     env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", PIP_NO_CACHE_DIR="1")
     # Downloads only at build time. The distributed AppImage never invokes pip.
     requirements = ROOT / "appimage/requirements.txt"
-    cached_pillow = CACHE / "pillow-12.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
-    if not cached_pillow.exists():
+    install = ["-m", "pip", "install", "--no-index", "--find-links", CACHE, "--require-hashes",
+               "--no-deps", "-r", requirements]
+    try:
+        run(python, *install, env=env)
+    except subprocess.CalledProcessError:
         run(python, "-m", "pip", "download", "--only-binary=:all:", "--no-deps", "--require-hashes",
-            "--dest", CACHE, "-r", requirements, env=env)
-    run(python, "-m", "pip", "install", "--no-index", "--find-links", CACHE, "--require-hashes",
-        "--no-deps", "-r", requirements, env=env)
+            "--find-links", CACHE, "--dest", CACHE, "-r", requirements, env=env)
+        run(python, *install, env=env)
     project = appdir / "usr/share/un5-netplay"
     project.mkdir(parents=True)
     # Include source files, never a virtualenv, account/session data, BIOS or games.
     modules = ("appdata core_link discord_auth hill i18n koth_client launcher launcher_account "
                "launcher_avatar launcher_core launcher_koth launcher_tournaments launcher_theme lockstep netlink netplay "
-               "node pine pvp_restart release_info rooms scoreboard simgame spectator statesync updater wire zerotier_networks").split()
+               "node pine pvp_restart quic_link release_info rooms scoreboard simgame spectator statesync updater wire zerotier_networks").split()
     for module in modules:
         shutil.copy2(ROOT / f"{module}.py", project / f"{module}.py")
     for name in ("2 - PCSX2 Flatpak.sh", "symbols_un6.json", "chars_un6.json", "README.md", "UPDATES.md"):

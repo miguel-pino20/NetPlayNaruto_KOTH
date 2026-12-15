@@ -30,22 +30,30 @@ class RestartTests(unittest.TestCase):
         core.selection_words.return_value = []
         return core
 
-    def connect(self, *, relay=False, legacy=False):
+    def connect(self, *, relay=False, legacy=False, quic=False):
         route = None
         self.relay = None
-        if relay:
+        if relay or quic:
             self.relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.addCleanup(self.relay.close)
             self.relay.bind(('127.0.0.1', 0))
             self.relay.setblocking(False)
             route = (self.relay.getsockname(), b'testroom')
-        self.host = node.Node(self.core(), 1, 0, 0, [0, 1], relay=route, relay_only=relay, generic=True)
+        host_link = guest_link = None
+        if quic:
+            try:
+                from quic_link import QuicLink
+            except ModuleNotFoundError as error:
+                self.skipTest(str(error))
+            host_link, guest_link = QuicLink(True, route[1]), QuicLink(False, route[1])
+        self.host = node.Node(self.core(), 1, 0, 0, [0, 1], relay=route, relay_only=relay, generic=True,
+                              quic=host_link)
         self.addCleanup(self.host.sock.close)
         host_address = ('127.0.0.1', self.host.sock.getsockname()[1])
         self.guest = node.Node(self.core(), 2, 1, 0, [0, 1], host=host_address,
-                               relay=route, relay_only=relay, generic=True)
+                               relay=route, relay_only=relay, generic=True, quic=guest_link)
         self.addCleanup(self.guest.sock.close)
-        if relay:
+        if relay or quic:
             self.host.add_expected_peer(2, 1, ('127.0.0.1', self.guest.sock.getsockname()[1]))
         self.paths = [self.directory / 'host.stop', self.directory / 'guest.stop']
         self.host_restart = restart.Restart(self.paths[0], self.host)
@@ -108,6 +116,20 @@ class RestartTests(unittest.TestCase):
         self.assertTrue(self.host.started and self.guest.started)
         self.assertEqual(self.host_restart.detail, 'restarted')
         self.assertEqual(self.guest_restart.detail, 'restarted')
+
+    def test_quic_keeps_direct_route_after_restart(self):
+        with patch.object(node.Node, '_send_relay', side_effect=AssertionError('QUIC forwarded game data')):
+            self.connect(quic=True)
+            self.assertTrue(self.host.quic.ready and self.guest.quic.ready)
+            self.assertEqual((self.host.path_summary(), self.guest.path_summary()), ('direct', 'direct'))
+            old_session = self.host.session
+            self.choose(0, 'request')
+            self.run_for(1)
+            self.choose(1, 'accept')
+            self.run_for(3)
+            self.assertNotEqual(self.host.session, old_session)
+            self.assertEqual(self.host.session, self.guest.session)
+            self.assertTrue(self.host.started and self.guest.started)
 
     def test_host_can_request_and_guest_accept_over_relay(self):
         self.connect(relay=True)

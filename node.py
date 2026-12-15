@@ -94,7 +94,7 @@ class Peer:
 class Node:
     def __init__(self, core, member, slot, bind_port, active, delay=3, tag='00' * 8, name='', host=None,
                  expect=None, loss=0.0, bind='0.0.0.0', first_capture=0, sock=None, relay=None, cands=None,
-                 punch_s=2.5, relay_only=False, epoch=0, roster_locked=False, generic=False):
+                 punch_s=2.5, relay_only=False, epoch=0, roster_locked=False, generic=False, quic=None):
         """member: 1 for the host, 2.. for guests.  slot: this PC's input slot.  active: slots that have a player.
         host: (ip, port) of the host when this PC is a guest, None for the host.
         Online mode (rendezvous server): sock = the UDP socket the server already saw (same NAT mapping), relay =
@@ -120,6 +120,7 @@ class Node:
             sock.bind((bind, bind_port))
         self.sock = sock
         self.sock.setblocking(False)
+        self.quic = quic
         self.relay = relay
         self.relay_only = relay_only
         self.relay_addr = tuple(relay[0]) if relay else None
@@ -226,6 +227,12 @@ class Node:
 
     # ---- helpers -------------------------------------------------------------------------------------------------
     def _sendto(self, datagram, addr):
+        if self.quic is not None and addr != self.relay_addr:
+            self.quic.send(datagram, addr, self._send_udp)
+        else:
+            self._send_udp(datagram, addr)
+
+    def _send_udp(self, datagram, addr):
         if self.loss and random.random() < self.loss:
             return
         try:
@@ -254,6 +261,12 @@ class Node:
         if self.relay is None:
             if p.addr:
                 self._sendto(datagram, p.addr)
+            return
+        if self.quic is not None:
+            if self.quic.ready:
+                self._sendto(datagram, self.quic.address)
+            else:
+                self._send_direct(p, datagram)
             return
         if self.relay_only:
             self._send_relay(datagram)
@@ -344,7 +357,7 @@ class Node:
         self.need[s] = n
 
     # ---- receive -------------------------------------------------------------------------------------------------
-    def _recv(self):
+    def _incoming(self):
         while select.select([self.sock], [], [], 0)[0]:
             try:
                 data, addr = self.sock.recvfrom(2048)
@@ -354,8 +367,15 @@ class Node:
                 continue
             except OSError:
                 break
+            if self.quic is None:
+                yield data, addr
+            elif any(self._known_ip(peer, addr) for peer in self.peers.values()):
+                yield from self.quic.receive(data, addr, self._send_udp)
+
+    def _recv(self):
+        for data, addr in self._incoming():
             via_relay = False
-            if data[:4] == netlink.MAGIC:                    # online: something from the server
+            if self.quic is None and data[:4] == netlink.MAGIC:                    # online: something from the server
                 if addr != self.relay_addr or data[4:5] != b'D':
                     continue                                 # (an old WHOAMI answer, a stranger ...)
                 via_relay, data = True, data[5:]
@@ -681,9 +701,11 @@ class Node:
                 hashes = sorted(got.items())
             if not blocks and not hashes and (now - p.last_tx) & 0xFFFFFFFF < 30:
                 continue
+            max_size = self.quic.max_payload if self.quic is not None else wire.MAX_DATA
             pkt = wire.data(self.member, self.session, p.seq, now, frame=self.cap_next,
                             hash_ack=self.hash_need.get(p.member, 0), acks=[self.need.get(s, 0) for s in range(wire.SLOTS)],
-                            blocks=blocks, hashes=hashes, echo=p.last_t, hold=(now - p.last_rx) & 0xFFFFFFFF)
+                            blocks=blocks, hashes=hashes, echo=p.last_t, hold=(now - p.last_rx) & 0xFFFFFFFF,
+                            max_size=max_size)
             p.seq += 1
             p.last_tx = now
             self._tx(p, pkt)
@@ -702,6 +724,8 @@ class Node:
         """Call in a loop (every 1-2 ms)."""
         self._keepalive()
         self._recv()
+        if self.quic is not None:
+            self.quic.tick(self._send_udp)
         if self.score_challenge:
             self._request_score_round()
         self._send_hello()                                  # until every peer answered with DATA
@@ -740,7 +764,7 @@ class Node:
         node = Node(core, self.member, self.slot, 0, self.active, delay=self.delay, tag=self.tag,
                     name=self.name, host=None if self.is_host else old_peers[0].addr,
                     first_capture=self.first_capture, sock=self.sock, relay=self.relay,
-                    relay_only=self.relay_only, epoch=nonce.hex(), roster_locked=True)
+                    relay_only=self.relay_only, epoch=nonce.hex(), roster_locked=True, quic=self.quic)
         node.desync_stop, node.sel_sync = self.desync_stop, self.sel_sync
         node.tick_barrier, node.watch_log = self.tick_barrier, self.watch_log
         for peer in old_peers:
