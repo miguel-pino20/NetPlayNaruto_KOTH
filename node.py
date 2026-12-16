@@ -94,7 +94,7 @@ class Peer:
 class Node:
     def __init__(self, core, member, slot, bind_port, active, delay=3, tag='00' * 8, name='', host=None,
                  expect=None, loss=0.0, bind='0.0.0.0', first_capture=0, sock=None, relay=None, cands=None,
-                 punch_s=2.5, relay_only=False, epoch=0, roster_locked=False, generic=False, quic=None):
+                 punch_s=2.5, relay_only=False, p2p_only=False, epoch=0, roster_locked=False, generic=False, quic=None):
         """member: 1 for the host, 2.. for guests.  slot: this PC's input slot.  active: slots that have a player.
         host: (ip, port) of the host when this PC is a guest, None for the host.
         Online mode (rendezvous server): sock = the UDP socket the server already saw (same NAT mapping), relay =
@@ -123,6 +123,7 @@ class Node:
         self.quic = quic
         self.relay = relay
         self.relay_only = relay_only
+        self.p2p_only = p2p_only
         self.relay_addr = tuple(relay[0]) if relay else None
         self.relay_token = relay[1] if relay else None
         self.punch_s = punch_s
@@ -258,7 +259,7 @@ class Node:
         """Send to a peer. LAN / VPN (no relay): straight to its address, as before. Online: straight while packets keep
         arriving straight; otherwise (after punch_s seconds, or as soon as the peer reached us through the relay)
         through the relay, with a direct probe every second so the match moves back to the direct path by itself."""
-        if self.relay is None:
+        if self.relay is None and not self.p2p_only:
             if p.addr:
                 self._sendto(datagram, p.addr)
             return
@@ -267,6 +268,9 @@ class Node:
                 self._sendto(datagram, self.quic.address)
             else:
                 self._send_direct(p, datagram)
+            return
+        if self.p2p_only:
+            self._send_direct(p, datagram)
             return
         if self.relay_only:
             self._send_relay(datagram)
@@ -313,7 +317,7 @@ class Node:
 
     def path_summary(self):
         """'direct', 'relay' or 'connecting' (online mode): how the packets of the peers are travelling right now."""
-        if self.relay is None and self.quic is None:
+        if self.relay is None and self.quic is None and not self.p2p_only:
             return 'direct'
         now = time.perf_counter()
         state = 'direct' if self.peers else 'connecting'
@@ -380,7 +384,7 @@ class Node:
         for data, addr in self._incoming():
             via_relay = False
             if self.quic is None and data[:4] == netlink.MAGIC:                    # online: something from the server
-                if addr != self.relay_addr or data[4:5] != b'D':
+                if self.p2p_only or addr != self.relay_addr or data[4:5] != b'D':
                     continue                                 # (an old WHOAMI answer, a stranger ...)
                 via_relay, data = True, data[5:]
             if self.relay_only and not via_relay:
@@ -768,7 +772,7 @@ class Node:
         node = Node(core, self.member, self.slot, 0, self.active, delay=self.delay, tag=self.tag,
                     name=self.name, host=None if self.is_host else old_peers[0].addr,
                     first_capture=self.first_capture, sock=self.sock, relay=self.relay,
-                    relay_only=self.relay_only, epoch=nonce.hex(), roster_locked=True, quic=self.quic)
+                    relay_only=self.relay_only, p2p_only=self.p2p_only, epoch=nonce.hex(), roster_locked=True, quic=self.quic)
         node.desync_stop, node.sel_sync = self.desync_stop, self.sel_sync
         node.tick_barrier, node.watch_log = self.tick_barrier, self.watch_log
         for peer in old_peers:

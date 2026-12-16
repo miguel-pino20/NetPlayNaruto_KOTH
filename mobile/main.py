@@ -158,6 +158,13 @@ class MobileApp(App):
         self.label_in(self.connection, 'Se guarda en Descargas/NarutoNetplay. '
                       'Debes pasarlo a ARMSX2 por tu cuenta.', 14, 80)
         self.label_in(self.connection, 'Para ZeroTier, instala el estado original de UN6 en el slot 1 de ARMSX2.', 14, 78)
+        self.label_in(self.connection, 'Gestión de NAT', 20, 36)
+        self.button(self.connection, 'Comprobar NAT', self.check_nat)
+        self.nat_result = Label(size_hint_y=None, font_size=dp(14), halign='left')
+        self.connection.add_widget(self.nat_result)
+        self.set_text(self.nat_result, 'Prueba UDP antes de jugar. Ambos deben elegir P2P.')
+        self.nat_result.bind(texture_size=lambda label, size: setattr(label, 'height', size[1] + dp(16)))
+        self.nat_result.bind(size=lambda label, size: setattr(label, 'text_size', (size[0], None)))
         self.label_in(self.connection, 'ZeroTier')
         self.field(self.connection, 'zt_address', 'Tu IPv4 de ZeroTier', '')
         self.button(self.connection, 'Guardar configuración', self.save_connection)
@@ -245,6 +252,21 @@ class MobileApp(App):
         self.quic_local_box.add_widget(self.quic_invite)
         self.button(self.quic_local_box, 'Prueba QUIC local',
                     lambda: self.start_session('guest', quic_invite=self.quic_invite.text))
+        self.ipv6_box = BoxLayout(orientation='vertical', spacing=dp(8), size_hint_y=None)
+        self.ipv6_box.bind(minimum_height=self.ipv6_box.setter('height'))
+        self.ipv6_invite = TextInput(hint_text='Invitación IPv6 de P1', multiline=False,
+                                     size_hint_y=None, height=dp(48))
+        self.ipv6_box.add_widget(self.ipv6_invite)
+        self.button(self.ipv6_box, 'Conectar por IPv6', self.start_client)
+        self.label_in(self.ipv6_box, 'Sin Discord ni relay. Si la dirección empieza por fe80, '
+                      'conéctate a la misma red Wi-Fi que P1.', 14, 78)
+        self.test_box = BoxLayout(orientation='vertical', spacing=dp(8), size_hint_y=None)
+        self.test_box.bind(minimum_height=self.test_box.setter('height'))
+        self.test_code = TextInput(hint_text='Código de prueba de P1 (12 caracteres)', multiline=False,
+                                   size_hint_y=None, height=dp(48))
+        self.test_box.add_widget(self.test_code)
+        self.button(self.test_box, 'Prueba P2P sin Discord',
+                    lambda: self.start_session('guest', private_code=self.test_code.text))
         self.client_transport.bind(text=self.on_transport_change)
         self.on_transport_change(self.client_transport, self.client_transport.text)
         self.button(self.server_box, 'Observar sala seleccionada', self.watch_selected_relay_room)
@@ -372,6 +394,7 @@ class MobileApp(App):
             self.account.acct_restore()
             self.watch_account()
         self.watch_host()
+        Clock.schedule_interval(self.poll_p2p_rooms, 5)
         if platform == 'android':
             Clock.schedule_once(lambda _: self.check_updates(automatic=True), 2)
         return shell
@@ -901,18 +924,33 @@ class MobileApp(App):
         if not self.closed:
             self.set_text(self.status, str(message)[:1400], **values)
 
+    def check_nat(self):
+        import nat_check
+
+        def show(report):
+            self.nat_report = report
+            self.set_text(self.nat_result, report.text(self.language))
+            self.say('Diagnóstico terminado.')
+
+        if not self.busy:
+            self.nat_report = None
+            self.set_text(self.nat_result, 'Comprobando UDP…')
+        self.run_job(nat_check.check, show)
+
     def transport_spinner(self, mode):
-        values = ('Netplay', 'ZeroTier', 'QUIC')
-        label = {'direct': 'ZeroTier', 'quic': 'QUIC'}.get(mode, 'Netplay')
+        values = ('Netplay', 'P2P', 'IPv6', 'ZeroTier', 'QUIC')
+        label = {'direct': 'ZeroTier', 'quic': 'QUIC', 'p2p': 'P2P', 'ipv6': 'IPv6'}.get(mode, 'Netplay')
         return Spinner(text=label, values=values,
                        size_hint_y=None, height=dp(48))
 
     @staticmethod
     def transport_mode(spinner):
-        return {'ZeroTier': 'direct', 'QUIC': 'quic'}.get(spinner.text, 'server')
+        return {'ZeroTier': 'direct', 'QUIC': 'quic', 'P2P': 'p2p', 'IPv6': 'ipv6'}.get(spinner.text, 'server')
 
     def update_host_button(self, spinner, _):
         label = 'Crear sala QUIC' if self.transport_mode(spinner) == 'quic' else 'Crear partida como jugador 1'
+        if self.transport_mode(spinner) == 'ipv6':
+            label = 'Crear y copiar invitación IPv6'
         self.set_text(self.host_button, label)
 
     def change_language(self, _, text):
@@ -922,6 +960,8 @@ class MobileApp(App):
         write_json(self.prefs_path, self.prefs, private=True)
         for widget, (property_name, message, values) in list(self.localized_widgets.items()):
             setattr(widget, property_name, tr(message, **values))
+        if getattr(self, 'nat_report', None):
+            self.set_text(self.nat_result, self.nat_report.text(self.language))
         self.update_export_options()
         self.refresh_host()
 
@@ -1819,7 +1859,7 @@ class MobileApp(App):
     def start_client(self):
         self.start_session('guest')
 
-    def start_session(self, role, room_ip=None, room_tag=None, *, quic_invite=None):
+    def start_session(self, role, room_ip=None, room_tag=None, *, quic_invite=None, private_code=None):
         if platform != 'android':
             self.say('El servicio host se inicia desde la APK Android.')
             return
@@ -1848,16 +1888,31 @@ class MobileApp(App):
                 address = validate_address(address)
             game = self.game.text if role == 'host' else self.client_game.text
             host_ip = resolve_zerotier_host(room_ip or self.host_ip.text, address) if role == 'guest' and transport == 'direct' else ''
+            ipv6_invite = ''
+            if transport == 'ipv6':
+                import ipv6_link
+                if role == 'host':
+                    address6 = ipv6_link.suggested()
+                    if not address6:
+                        raise ValueError('No hay IPv6 disponible. Comprueba la red o selecciona P2P.')
+                    ipv6_invite = ipv6_link.create(address6)
+                else:
+                    ipv6_invite = self.ipv6_invite.text.strip()
+                    ipv6_link.parse(ipv6_invite)
+            if private_code is not None:
+                from netlink import test_code
+                private_code = test_code(private_code)
+                transport = 'private-test'
             quic_key = ''
             if quic_invite is not None:
                 from netlink import parse_quic_local_invite
                 host_ip, quic_key = parse_quic_local_invite(quic_invite)
                 transport = 'quic-local'
-            room_id = self.selected_room_id if role == 'guest' and transport in ('server', 'quic') else ''
-            if role == 'guest' and transport in ('server', 'quic'):
+            room_id = self.selected_room_id if role == 'guest' and transport in ('server', 'p2p', 'quic') else ''
+            if role == 'guest' and transport in ('server', 'p2p', 'quic'):
                 if not room_id:
                     raise ValueError(tr('Selecciona una sala de la lista.'))
-                if transport == 'server' and not self.account.session:
+                if transport in ('server', 'p2p') and not self.account.session:
                     raise ValueError(tr('Inicia sesión con Discord para entrar al servidor principal.'))
             self.persist()
         except Exception as error:
@@ -1865,7 +1920,7 @@ class MobileApp(App):
             return
         config = {'directory': self.user_data_dir, 'game': game, 'pine_slot': slot,
                   'address': address, 'transport': transport, 'role': role, 'host_ip': host_ip, 'room_id': room_id,
-                  'quic_local_key': quic_key,
+                  'ipv6_invite': ipv6_invite, 'quic_local_key': quic_key, 'test_code': private_code,
                   'nick': (self.account.account or {}).get('nick') or (('Android P1' if role == 'host' else 'Android P2') if transport != 'direct' else ('Player1' if role == 'host' else 'Player2')),
                   'spectators': self.pvp_spectator_switch.active,
                   'overlay': self.overlay.active, 'announce_zerotier': role == 'host' and transport == 'direct' and bool(address),
@@ -1876,7 +1931,12 @@ class MobileApp(App):
                 return prepare_files(self.user_data_dir, game, expected_state_tag=tag)
             return prepare_files(self.user_data_dir, game)
 
-        self.run_job(prepare, lambda _: self.launch_mobile_service(config))
+        def launch(_):
+            if transport == 'ipv6' and role == 'host':
+                from kivy.core.clipboard import Clipboard
+                Clipboard.copy(ipv6_invite)
+            self.launch_mobile_service(config)
+        self.run_job(prepare, launch)
 
     def active_mobile_session(self):
         state = load_preferences(Path(self.user_data_dir) / 'host-status.json')
@@ -1965,8 +2025,18 @@ class MobileApp(App):
         self.store_preview_worker.shutdown(wait=False, cancel_futures=True)
         self.persist()
     
-    def refresh_rooms(self):
-        from netlink import Api, DEFAULT_API_URL, QUIC_ROOM_PREFIX, is_quic_room, quic_room_api
+    def poll_p2p_rooms(self, _):
+        if self.closed:
+            return False
+        if (self.sections.current == 'play' and self.match_roles.current == 'guest'
+                and self.transport_mode(self.client_transport) == 'p2p'
+                and not self.busy and not getattr(self, '_polling_p2p', False)
+                and not self.active_mobile_session()):
+            self.refresh_rooms(automatic=True)
+
+    def refresh_rooms(self, automatic=False):
+        from nat_check import room_label
+        from netlink import Api, DEFAULT_API_URL, QUIC_ROOM_PREFIX, is_quic_room, quic_room_api, is_p2p_room
         mode = self.transport_mode(self.client_transport)
         quic = mode == 'quic'
         api = quic_room_api(DEFAULT_API_URL) if quic else Api(DEFAULT_API_URL)
@@ -1974,11 +2044,15 @@ class MobileApp(App):
         def show(rooms):
             current_mode = self.transport_mode(self.client_transport)
             if current_mode != mode:
-                if current_mode != 'direct':
+                if not automatic and current_mode not in ('direct', 'ipv6'):
                     self.refresh_rooms()
                 return
             visible_rooms = [room for room in rooms if room.get('status') in ('waiting', 'playing')
-                             and is_quic_room(room) == quic][:30]
+                             and is_quic_room(room) == quic and is_p2p_room(room) == (mode == 'p2p')][:30]
+            if automatic and (self.sections.current != 'play' or self.match_roles.current != 'guest'
+                              or self.busy or visible_rooms == getattr(self, '_visible_rooms', None)):
+                return
+            self._visible_rooms = visible_rooms
             if not any(room['id'] == self.selected_room_id for room in visible_rooms):
                 self.selected_room_id = ''
                 self.selected_pvp_room = None
@@ -1991,18 +2065,37 @@ class MobileApp(App):
                 if selected:
                     self.select_client_room(room)
                 nick = room.get('nick', 'P1')
+                if mode == 'p2p':
+                    host = (room.get('players') or {}).get('host') or {}
+                    nick = room_label(room, host.get('nick') or nick, self.language)
                 if quic:
                     nick = nick.removeprefix(QUIC_ROOM_PREFIX)
                 label = f"{room['id']} · {nick} · {room.get('game', '').upper()}"
+                if mode == 'p2p':
+                    label = f"{nick}\n{room['id']} · {room.get('game', '').upper()}"
                 if room.get('status') == 'playing':
                     label += ' · ' + tr('Partida activa.')
                 button = ToggleButton(text=label, group=self.rooms_box, allow_no_selection=False,
                                       state='down' if selected else 'normal',
-                                      size_hint_y=None, height=dp(48), font_size=dp(15))
+                                      size_hint_y=None, height=dp(62 if mode == 'p2p' else 48), font_size=dp(15))
+                if mode == 'p2p':
+                    button.halign = 'center'
                 button.bind(on_release=lambda _, choice=room: self.select_client_room(choice))
                 self.rooms_box.add_widget(button)
-            self.say('Salas disponibles: {count}', count=len(visible_rooms))
-        self.run_job(api.list_rooms, show)
+            if not automatic or self.localized_widgets.get(self.status, ('', '', {}))[1] == 'Salas disponibles: {count}':
+                self.say('Salas disponibles: {count}', count=len(visible_rooms))
+        if not automatic:
+            return self.run_job(api.list_rooms, show)
+
+        self._polling_p2p = True
+        future = self.worker.submit(api.list_rooms)
+
+        def finish(_):
+            self._polling_p2p = False
+            if not self.closed and not future.exception():
+                show(future.result())
+
+        future.add_done_callback(lambda _: Clock.schedule_once(finish))
 
     def select_client_room(self, room):
         self.selected_room_id = room['id']
@@ -2077,22 +2170,27 @@ class MobileApp(App):
         self.run_job(export, self.say)
 
     def open_client_role(self):
-        if self.transport_mode(self.client_transport) != 'direct' and not self.busy:
+        if self.transport_mode(self.client_transport) not in ('direct', 'ipv6') and not self.busy:
             self.refresh_rooms()
 
     def on_transport_change(self, spinner, _):
+        self._visible_rooms = None
         self.selected_room_id = ''
         self.selected_pvp_room = None
         self.relay_join_button.disabled = True
         self.rooms_box.clear_widgets()
         self.transport_container.clear_widgets()
 
-        if self.transport_mode(spinner) == 'direct':
+        if self.transport_mode(spinner) == 'ipv6':
+            self.transport_container.add_widget(self.ipv6_box)
+        elif self.transport_mode(spinner) == 'direct':
             self.transport_container.add_widget(self.direct_box)
 
         else:
             if self.transport_mode(spinner) == 'quic':
                 self.transport_container.add_widget(self.quic_local_box)
+            if self.transport_mode(spinner) == 'p2p':
+                self.transport_container.add_widget(self.test_box)
             self.transport_container.add_widget(self.server_box)
             if hasattr(self, 'status') and not self.busy:
                 self.refresh_rooms()

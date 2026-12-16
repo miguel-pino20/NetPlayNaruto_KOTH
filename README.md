@@ -39,6 +39,82 @@ Para compilar Linux, Windows y Android desde Linux con el Wine preparado del pro
 ejecuta `./build.sh`. También admite `./build.sh linux`, `./build.sh windows` y `./build.sh android`.
 Lee la versión de `release_info.py` y genera los paquetes y sus SHA256 en `dist/`.
 
+## P2P directo y gestión de NAT
+
+Para una partida casual, ambos jugadores eligen **P2P** en la misma versión
+actualizada. En PC, abre **Gestión de NAT** junto a las salas. En Android,
+abre **Ajustes → Gestión de NAT**. Pulsa **Comprobar NAT** antes de jugar y
+repite la prueba si cambias entre Wi-Fi y datos móviles.
+
+El diagnóstico compara el puerto y la IPv4 que observan los dos servidores
+UDP de UN5 usando el mismo socket local (47400). El invitado utiliza un puerto
+automático en la partida. La consulta UPnP solo busca un router y no cambia
+sus ajustes. Una IP local en el rango compartido indica posible CGNAT.
+La prueba no permite descartarlo ni determina el filtrado de entrada.
+
+Al publicar una sala P2P, el anfitrión comprueba el mapeo desde el socket
+de la partida. El listado muestra **NAT estable** si coinciden las dos
+observaciones, **NAT variable** si difieren y **NAT ?** si falta la segunda.
+El prefijo de sala reserva seis caracteres, por lo que el nombre anunciado
+puede abreviarse a nueve. La cuenta de Discord conserva su nombre.
+
+El servidor sigue coordinando la sala y recibe mensajes de mantenimiento.
+Los dos jugadores intercambian los paquetes de combate directamente y
+negocian el retardo. Si la conexión inicial no se completa en 25 segundos
+desde que se conoce al rival, el intento termina sin pasar al relay. Prueba
+otra red o selecciona **Netplay** en ambos dispositivos. KOTH y torneos
+conservan sus transportes habituales.
+
+### Reserva temporal de UDP para P1 en PC
+
+En **Gestión de NAT**, marca **Reservar UDP 47400 por NAT-PMP** y cierra
+el diálogo. La opción está desactivada por defecto y se consume al iniciar
+la siguiente sesión como anfitrión en **P2P** o **Prueba P2P**. No requiere
+cambios en Android P2. La comprobación de NAT por sí sola nunca abre puertos.
+
+P1 solicita al router una reserva de UDP 47400 durante 60 segundos, la
+renueva a mitad del plazo durante la sesión y solicita su eliminación al
+salir. Si el proceso se interrumpe, la reserva temporal caduca. El registro
+informa si el router confirma o rechaza la solicitud. Ante un rechazo se
+sigue intentando el enlace directo sin relay. Una reserva local no garantiza
+el paso por otras NAT del proveedor.
+
+### IPv6 directo por invitación
+
+Usa el mismo juego y estado en ambos equipos. En PC, selecciona **P2P → IPv6**.
+Elige crear como P1 o pegar una invitación como P2. En Android, selecciona
+**Partida → Host P1** o **Cliente P2** y elige **IPv6** como transporte.
+
+1. P1 crea la partida y comparte la invitación copiada con P2 por un canal
+   privado. Contiene la dirección IPv6 de P1 y una clave para validar los
+   paquetes. La clave no cifra el tráfico. Genera otra invitación al reintentar.
+2. P2 pega la invitación completa y se conecta. En Android, vuelve a ARMSX2
+   y pulsa **Reanudar** si aparece el menú de pausa.
+3. El registro debe indicar **IPv6 directo**. La sesión privada no utiliza
+   Discord, relay ni clasificación. La descarga previa de archivos del juego
+   sigue usando los servicios habituales.
+
+En **Gestión de NAT** revisa la ruta IPv6 disponible. Una dirección que empieza
+por fe80 solo funciona dentro del mismo enlace local, por ejemplo Ethernet y
+Wi-Fi del mismo router. Para jugar entre redes se necesita conectividad IPv6
+en ambos extremos y que P1 pueda recibir UDP en el puerto 47400. La detección
+de ruta no garantiza que el puerto sea accesible. El modo IPv6 no cambia
+automáticamente a IPv4 ni modifica el router.
+
+### Prueba privada de Fedora P1 con Android P2
+
+Selecciona el mismo juego en ambos dispositivos. Prepara ARMSX2 como en una
+partida normal. En PC selecciona **P2P → Prueba P2P**. Copia los 12 caracteres
+a **Partida → Cliente P2 → P2P** en Android. Acepta en PC y pulsa **Prueba P2P
+sin Discord** en Android. El código es temporal y debe mantenerse privado.
+Para reintentar genera otro código.
+
+Durante 90 s, el coordinador UDP de Auxiliar-SSSS recibe un identificador
+derivado del código e intercambia direcciones públicas y posibles rutas LAN.
+Los dos jugadores tienen 25 s para completar el enlace directo. Esta prueba
+no crea sala pública, no usa Discord para P2, no ofrece espectadores y no
+registra resultados. No hay relay si la red móvil impide la conexión.
+
 ## Windows: un solo ejecutable
 
 El paquete `dist/UN5-Netplay-Windows-x64.exe` incluye el launcher, Python y sus

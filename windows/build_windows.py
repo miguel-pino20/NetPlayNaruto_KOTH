@@ -11,7 +11,7 @@ import venv
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULES = ("appdata core_link discord_auth hill i18n koth_client launcher launcher_account "
-           "launcher_avatar launcher_core launcher_koth launcher_tournaments launcher_theme lockstep netlink netplay "
+           "launcher_avatar launcher_core launcher_koth launcher_tournaments launcher_theme lockstep ipv6_link nat_check nat_pmp netlink netplay "
            "node pine pvp_restart quic_link release_info rooms scoreboard simgame spectator statesync updater wire zerotier_networks").split()
 
 

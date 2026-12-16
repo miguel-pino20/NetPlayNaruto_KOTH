@@ -388,7 +388,7 @@ def make_args(cfg: dict, action: str, state_path=None):
 
     delay = MATCH_DELAY                                  # o guest segue o valor publicado pelo host
     direct = cfg.get('transport') == 'zerotier'
-    fetch = action == "guest" and bool(cfg.get("fetch_state", True)) and not direct
+    fetch = action == "guest" and bool(cfg.get("fetch_state", True)) and not direct and cfg.get("transport") != "ipv6"
     if not state_path or (not Path(state_path).is_file() and not fetch):
         raise ValueError(missing_state)
     args = [action, "--state", str(state_path), "--delay", delay, "--auto-delay"]
@@ -402,6 +402,14 @@ def make_args(cfg: dict, action: str, state_path=None):
 
     if direct:
         return args + zerotier_args(cfg, action)
+    if cfg.get('transport') == 'ipv6':
+        return args + ['--server', '', '--ipv6']
+    if cfg.get('transport') == 'private-test':
+        from netlink import test_code
+        if action != 'host':
+            raise ValueError('La prueba de escritorio requiere P1.')
+        return args + ['--server', '', '--private-test', test_code(cfg['test_code']),
+                       '--port', HOST_PORT, '--no-announce', '--no-share-state']
     if cfg.get('transport') == 'quic-local':
         return args + ['--server', '', '--quic',
                        '--bind-address', cfg['quic_local_ip'], '--port', HOST_PORT,
@@ -409,6 +417,8 @@ def make_args(cfg: dict, action: str, state_path=None):
     args += ["--server", SERVER_ADDR, "--api-url", SERVER_URL]
     if cfg.get('transport') == 'quic':
         args.append('--quic')
+    elif cfg.get('transport') == 'p2p':
+        args.append('--p2p-only')
     if action == "host":
         if cfg.get("ignore_desync", False):              # so o host detecta desync
             args.append("--ignore-desync")

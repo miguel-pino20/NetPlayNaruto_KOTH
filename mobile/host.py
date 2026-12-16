@@ -94,7 +94,7 @@ def session_arguments(config):
     from netlink import DEFAULT_SERVER, DEFAULT_API_URL
     state, symbols = paths(config['directory'], config['game'])
     transport = config.get('transport', 'direct')
-    if transport not in ('direct', 'server', 'quic', 'quic-local'):
+    if transport not in ('direct', 'server', 'p2p', 'quic', 'quic-local', 'private-test', 'ipv6'):
         raise ValueError(tr('Modo de conexión desconocido.'))
     role = config.get('role', 'host')
     if role not in ('host', 'guest', 'watch'):
@@ -109,6 +109,16 @@ def session_arguments(config):
             role, '--state', str(state), '--delay', '3', '--auto-delay',
             '--nick', config.get('nick', 'Player1')]
     args += ['--port', '47400'] if role == 'host' else ['--bind-port', '0']
+    if transport == 'ipv6':
+        import ipv6_link
+        ipv6_link.parse(config['ipv6_invite'])
+        return args + ['--server', '', '--ipv6']
+    if transport == 'private-test':
+        from netlink import test_code
+        if role != 'guest' or config.get('fixture'):
+            raise ValueError('La prueba móvil requiere P2.')
+        args[args.index('--nick') + 1] = 'Android P2'
+        return args + ['--server', '', '--private-test', test_code(config['test_code'])]
     if transport == 'quic-local':
         from netlink import parse_quic_local_invite
         address, key = parse_quic_local_invite(f"{config['host_ip']}@{config['quic_local_key']}")
@@ -124,7 +134,7 @@ def session_arguments(config):
             args += ['--no-announce']
     if transport != 'direct':
         args += ['--server', DEFAULT_SERVER, '--api-url', DEFAULT_API_URL]
-        args.append('--quic' if transport == 'quic' else '--relay-only')
+        args.append({'quic': '--quic', 'p2p': '--p2p-only', 'server': '--relay-only'}[transport])
         if role == 'host':
             return args + ['--room-file', str(Path(config['directory']) / 'host-room.json')]
         room = str(config.get('room_id', '')).strip()
@@ -219,6 +229,8 @@ def run_host(config, report):
     """Runs in its own Android service process; never in the Kivy activity."""
     import netplay
     argv = session_arguments(config)
+    if config.get('transport') == 'ipv6':
+        os.environ['UN5_IPV6_INVITE'] = config['ipv6_invite']
     if config.get('transport') in ('quic', 'quic-local'):
         try:
             import quic_link  # Check native dependencies before touching the emulator.
@@ -232,7 +244,7 @@ def run_host(config, report):
         room = quic_room_api(DEFAULT_API_URL).get_room(config['room_id'])
         if room.get('tag') != file_tag(state):
             raise ValueError(tr('La sala no usa el estado del juego seleccionado.'))
-    if config.get('transport') == 'server':
+    if config.get('transport') in ('server', 'p2p'):
         from appdata import load_session, clear_session
         from discord_auth import api_call, AccountError, account_game_nick
         token, account = load_session()
@@ -255,7 +267,7 @@ def run_host(config, report):
             room = Api(DEFAULT_API_URL).get_room(config['room_id'])
             if room.get('tag') != file_tag(state):
                 raise ValueError(tr('La sala no usa el estado del juego seleccionado.'))
-    elif config.get('transport') != 'quic-local':
+    elif config.get('transport') not in ('quic-local', 'private-test', 'ipv6'):
         from appdata import load_session
         token, _ = load_session()
         if config.get('fixture') and not token:

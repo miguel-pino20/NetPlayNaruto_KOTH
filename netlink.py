@@ -21,6 +21,7 @@ DEFAULT_SERVER = '137.131.158.54:47500'
 DEFAULT_API_URL = 'https://un5netplay.duckdns.org'
 UN6_ORIGINAL_STATE_TAG = '613a17e2973ea6a8'
 UN6_ORIGINAL_SYMBOLS_TAG = 'e785298325987dad'
+P2P_ROOM_PREFIX = 'P2P-'
 QUIC_ROOM_PREFIX = 'QUIC-'
 QUIC_TOURNEY_URL = 'https://narutimateonline.servegame.com'
 QUIC_SERVER = '207.180.228.141:47605'
@@ -45,6 +46,10 @@ def parse_quic_local_invite(invite):
     except ValueError:
         raise ValueError('Invitación QUIC local inválida.') from None
     return str(ip), key.lower()
+
+
+def is_p2p_room(room):
+    return str(room.get('nick', '')).startswith(('P2P-S-', 'P2P-V-', 'P2P-U-'))
 
 
 def is_quic_room(room):
@@ -433,3 +438,49 @@ class RoomPoller:
             self.api.close_room(self.room_id, self.token)
         except ServerError:
             pass
+
+
+# Private test sessions use the two-player Auxiliar-SSSS rendezvous protocol.
+TEST_COORDINATOR = ('207.180.228.141', 47601)
+
+
+def test_code(value):
+    code = value.strip().lower()
+    if len(code) != 12 or any(c not in '0123456789abcdef' for c in code):
+        raise ValueError('Introduce los 12 caracteres del código de prueba de P1.')
+    return code
+
+
+def test_peer(sock, code, host, cancelled):
+    key = hashlib.sha256(('UN5-test-' + test_code(code)).encode()).hexdigest()[:24]
+    local = lan_candidates(sock.getsockname()[1])
+    hint = f' {local[0][0]}:{local[0][1]}' if local else ''
+    request = f'J {key} {"A" if host else "B"}{hint}'.encode()
+    end = time.monotonic() + 90
+    previous = sock.gettimeout()
+    try:
+        sock.settimeout(.7)
+        while time.monotonic() < end:
+            if cancelled():
+                raise OSError('Prueba cancelada.')
+            sock.sendto(request, TEST_COORDINATOR)
+            try:
+                data, source = sock.recvfrom(256)
+            except socket.timeout:
+                continue
+            fields = data.decode('ascii', 'replace').split()
+            if source != TEST_COORDINATOR or len(fields) not in (4, 5) or fields[:2] != ['M', key]:
+                continue
+            ip, port = IPv4Address(fields[2]), int(fields[3])
+            if not ip.is_global or ip.is_multicast or not 1 <= port <= 65535:
+                raise ValueError('Dirección de prueba inválida.')
+            candidates = []
+            if len(fields) == 5 and local:
+                address, _, number = fields[4].partition(':')
+                if (IPv4Address(address) in IPv4Network(local[0][0] + '/24', strict=False)
+                        and 1 <= int(number) <= 65535):
+                    candidates.append((address, int(number)))
+            return (str(ip), port), candidates
+    finally:
+        sock.settimeout(previous)
+    raise OSError('No se encontró al rival en 90 s. Crea otro código y comprueba la red.')

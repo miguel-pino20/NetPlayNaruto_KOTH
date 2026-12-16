@@ -39,6 +39,7 @@ except ImportError:                                       # sem Pillow: a lista 
     Image = None
 
 import i18n
+import nat_check
 import launcher_core as core
 import pvp_restart
 import spectator
@@ -48,7 +49,7 @@ from i18n import has, tr
 from koth_client import DEFAULT_URL, KOTH_STATES, event_for_ticket, game_downloads
 from launcher_account import DiscordDialog, FightHistory, ProfileDialog, StoreView
 from launcher_core import SERVER_ADDR
-from netlink import QUIC_ROOM_PREFIX, is_quic_room
+from netlink import QUIC_ROOM_PREFIX, is_quic_room, is_p2p_room
 from launcher_koth import KothPanel
 from launcher_tournaments import TournamentPanel
 from launcher_theme import (ACCENT, ACCENT_HI, BG, BLUE, BORDER, COLORS, DIM, GREEN, MUTED, ON_ACCENT, PANEL, RED, TEXT, WARN,
@@ -130,6 +131,7 @@ class Launcher(tk.Tk):
         mode = self.v['mode'].get()
         self.section = tk.StringVar(value=mode if mode in ('koth', 'tournaments') else 'casual')
         self.casual_transport = tk.StringVar(value='netplay')
+        self.reserve_p2p_port = tk.BooleanVar(value=False)
         self.koth_category = tk.StringVar(value='casual')
         self.zerotier_rooms = None
         self.zerotier_discovery = []
@@ -1482,7 +1484,7 @@ class Launcher(tk.Tk):
 
         self.casual_box = tk.Frame(inner, bg=PANEL)
         self.casual_box.pack(fill='x')
-        Segmented(self.casual_box, [('netplay', 'Netplay'), ('quic', 'QUIC'), ('zerotier', 'ZeroTier')], self.casual_transport,
+        Segmented(self.casual_box, [('netplay', 'Netplay'), ('p2p', 'P2P'), ('quic', 'QUIC'), ('zerotier', 'ZeroTier')], self.casual_transport,
                   self._change_transport).pack(fill='x', pady=(8, 0))
         game_row = tk.Frame(self.casual_box, bg=PANEL)
         game_row.pack(fill="x", pady=(8, 0))
@@ -1590,12 +1592,17 @@ class Launcher(tk.Tk):
         top = tk.Frame(inner, bg=PANEL)
         top.pack(fill="x", pady=(0, 8))
         tk.Label(top, text=tr("rooms.title"), bg=PANEL, fg=TEXT, font=("Segoe UI", 14, "bold")).pack(side="left")
+        PillButton(top, text=tr('nat.title'), style='Small.TButton',
+                   command=self._nat_dialog).pack(side='left', padx=8)
         self.zt_room_actions = tk.Frame(top, bg=PANEL)
         self.zt_ip_button = PillButton(self.zt_room_actions, text=tr("rooms.zt_by_ip"), style="Small.TButton",
                                        command=self._join_zerotier_ip)
         self.zt_ip_button.pack(side="right")
         PillButton(self.zt_room_actions, text=tr("koth.refresh"), style="Small.TButton",
                    command=self._refresh_zerotier_rooms).pack(side="right", padx=(0, 6))
+        self.ipv6_button = PillButton(top, text='IPv6', style='Small.TButton', command=self._ipv6_session)
+        self.private_button = PillButton(top, text='Prueba P2P', style='Small.TButton',
+                                         command=self._private_test)
         self.quic_local_button = PillButton(top, text=tr('rooms.quic_local'), style='Small.TButton',
                                            command=self._start_quic_local)
         self.rooms_status = tk.Label(top, text="", bg=PANEL, fg=DIM, font=("Segoe UI", 9), anchor="e",
@@ -1694,6 +1701,43 @@ class Launcher(tk.Tk):
         self.v['mode'].set(mode)
         self._sync_mode()
 
+    def _nat_dialog(self):
+        dialog = tk.Toplevel(self, bg=PANEL)
+        dialog.title(tr('nat.title'))
+        dialog.transient(self)
+        dialog.grab_set()
+        result = tk.Label(dialog, text=tr('nat.hint'), bg=PANEL, fg=TEXT, justify='left',
+                          wraplength=390, width=46, height=12, anchor='w')
+        result.pack(padx=20, pady=10)
+        replies = queue.Queue()
+
+        def collect():
+            try:
+                report = replies.get_nowait()
+            except queue.Empty:
+                dialog.after(100, collect)
+                return
+            result.configure(text=report.text(i18n.get_lang()) if report else tr('nat.error'))
+            button.configure(state='normal')
+
+        def worker():
+            try:
+                replies.put(nat_check.check())
+            except Exception:
+                replies.put(None)
+
+        def run():
+            button.configure(state='disabled')
+            result.configure(text=tr('nat.running'))
+            threading.Thread(target=worker, daemon=True).start()
+            dialog.after(100, collect)
+
+        tk.Checkbutton(dialog, text=tr('nat.reserve'), variable=self.reserve_p2p_port,
+                       wraplength=370, justify='left', bg=PANEL, fg=TEXT, selectcolor=BG,
+                       activebackground=PANEL, activeforeground=TEXT).pack(padx=20, pady=(0, 14))
+        button = PillButton(dialog, text=tr('nat.check'), command=run)
+        button.pack(pady=(0, 18))
+
     def _change_transport(self):
         self.rooms_tree.selection_remove(*self.rooms_tree.selection())
         self._sync_mode()
@@ -1749,6 +1793,12 @@ class Launcher(tk.Tk):
         rooms_hint = {'zerotier': 'rooms.zt_hint', 'quic': 'rooms.quic_hint'}.get(transport, 'rooms.join_hint')
         self.start_btn.configure(text=tr('koth.join' if mode == 'koth' else host_label))
         self.rooms_hint.configure(text=tr(rooms_hint))
+        if casual and transport == 'p2p':
+            self.ipv6_button.pack(side='right', before=self.rooms_status, padx=4)
+            self.private_button.pack(side='right', before=self.rooms_status, padx=(8, 0))
+        else:
+            self.ipv6_button.pack_forget()
+            self.private_button.pack_forget()
         if casual and transport == 'quic':
             self.quic_local_button.pack(side='right', before=self.rooms_status, padx=(10, 0))
         else:
@@ -1992,6 +2042,8 @@ class Launcher(tk.Tk):
         values = (GUEST_PAD + (guest.get("nick") or "—"), ping_txt, status.upper(), time_txt,
                   str(r.get("game") or "—").upper())
         name = host.get("nick") or r.get("nick") or "?"
+        if is_p2p_room(r):
+            name = nat_check.room_label(r, name, i18n.get_lang())
         if is_quic_room(r):
             name = name.removeprefix(QUIC_ROOM_PREFIX)
         return (name, self._avatar_image(host.get("avatar_url")), values, ())
@@ -2099,7 +2151,8 @@ class Launcher(tk.Tk):
             quic = self.casual_transport.get() == 'quic'
             self.backend.poll_rooms(quic)
             found, error = self.backend.online_rooms, self.backend.online_error
-            found = [room for room in found if is_quic_room(room) == quic]
+            p2p = self.casual_transport.get() == 'p2p'
+            found = [room for room in found if is_quic_room(room) == quic and is_p2p_room(room) == p2p]
         self.rooms_data = {r["id"]: r for r in found}
         ids = [r["id"] for r in found]
         tree = self.rooms_tree
@@ -2256,6 +2309,10 @@ class Launcher(tk.Tk):
 
     # ================================================================ acoes
     def _spawn(self, args, label, allow_missing_symbols=False, session_env=None, *, cfg=None):
+        reserve = (args[:1] == ['host'] and ('--private-test' in args or '--p2p-only' in args)
+                   and self.reserve_p2p_port.get())
+        if reserve:
+            args = [*args, '--nat-pmp']
         try:
             self.backend.spawn(cfg if cfg is not None else self.cfg(), args, allow_missing_symbols,
                                session_env=session_env)
@@ -2265,6 +2322,8 @@ class Launcher(tk.Tk):
             return messagebox.showerror(tr("dlg.cannot_start"), str(exc))
         except OSError as exc:
             return self._log(tr("log.could_not_launch", exc=exc), "error")
+        if reserve:
+            self.reserve_p2p_port.set(False)
         self._log(f"\n▶ {label}", "info")
         self._set_status("STARTING", BLUE)
         self._set_buttons(True)
@@ -2711,6 +2770,69 @@ class Launcher(tk.Tk):
         self.v["room_id"].set(room["id"] if room else "")
         transport = self.casual_transport.get()
         self._sync_for_match(lambda: self._launch(role, transport), sync=lambda: self.backend.sync_default(self.game))
+
+    def _ipv6_session(self):
+        import ipv6_link
+        if self.backend.running or self._after_sync or self._after_allow or self._koth_pending:
+            return
+        if not self._ensure_state_dir() or not self._pick_game():
+            return
+        title = 'P2P · IPv6'
+        host = messagebox.askyesnocancel(title, '¿Crear una partida como P1?\nElige No para unirte como P2.',
+                                         parent=self)
+        if host is None:
+            return
+        try:
+            if host:
+                address = simpledialog.askstring(title, 'Tu IPv6 para P1. Las direcciones fe80 solo funcionan '
+                                                 'en la misma red local.', initialvalue=ipv6_link.suggested(), parent=self)
+                if address is None:
+                    return
+                invitation = ipv6_link.create(address)
+            else:
+                invitation = simpledialog.askstring(title, 'Pega la invitación IPv6 de P1.', parent=self)
+                if invitation is None:
+                    return
+                ipv6_link.parse(invitation)
+        except ValueError as error:
+            return messagebox.showerror(title, str(error), parent=self)
+
+        def launch():
+            cfg = dict(self.cfg(), transport='ipv6')
+            try:
+                args = core.make_args(cfg, 'host' if host else 'guest', cfg['state_file'])
+            except ValueError as error:
+                self._set_status('READY', MUTED)
+                return messagebox.showerror(title, str(error), parent=self)
+            self._spawn(args, title, session_env={'UN5_IPV6_INVITE': invitation}, cfg=self.cfg())
+            if host and self.backend.running:
+                self.clipboard_clear()
+                self.clipboard_append(invitation)
+                messagebox.showinfo(title, 'Invitación copiada. Compártela solo con P2.\n\n' + invitation,
+                                    parent=self)
+        self._sync_for_match(launch)
+
+    def _private_test(self):
+        from secrets import token_hex
+        if self.backend.running or self._after_sync or self._after_allow or self._koth_pending:
+            return
+        if not self._ensure_state_dir() or not self._pick_game():
+            return
+        code = token_hex(6)
+        if not messagebox.askokcancel('Prueba P2P', f'Código para Android P2\n\n{code}\n\n'
+                                      'Anótalo antes de aceptar. Dispones de 90 s para conectar. '
+                                      'Sin Discord, clasificación ni sala pública.', parent=self):
+            return
+
+        def launch():
+            cfg = dict(self.cfg(), transport='private-test', test_code=code)
+            try:
+                args = core.make_args(cfg, 'host', cfg['state_file'])
+            except ValueError as error:
+                self._set_status('READY', MUTED)
+                return messagebox.showerror('Prueba P2P', str(error))
+            self._spawn(args, 'Prueba P2P', cfg=self.cfg())
+        self._sync_for_match(launch, sync=lambda: self.backend.sync_default(self.game))
 
     def _start_quic_local(self):
         if self.backend.running or self._koth_pending or self._after_sync or self._after_allow:

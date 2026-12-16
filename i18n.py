@@ -64,6 +64,15 @@ def tr(key: str, **kw) -> str:
 
 # chave: (english, portugues)
 STRINGS = {
+    'nat.reserve': ('Reserve UDP 47400 via NAT-PMP for my next P2P host session. Renew every 30 s and release on exit.',
+                    'Reservar UDP 47400 via NAT-PMP na próxima sessão como anfitrião P2P. Renovar a cada 30 s e liberar ao sair.'),
+    'nat.title': ('NAT settings', 'Gestão de NAT'),
+    'nat.check': ('Check NAT', 'Testar NAT'),
+    'nat.hint': ('Test UDP before playing. Both players must select P2P.', 'Teste o UDP antes de jogar. Ambos devem escolher P2P.'),
+    'nat.running': ('Checking UDP…', 'Testando UDP…'),
+    'nat.error': ('Network check failed.', 'Falha ao testar a rede.'),
+    'nat.done': ('Check complete.', 'Teste concluído.'),
+    'nat.direct': ('Direct P2P connection', 'Conexão P2P direta'),
     'pvp_watch.manual': ('Enter an invitation manually?', 'Inserir um convite manualmente?'),
     'pvp_watch.allow': ('Allow spectators', 'Permitir espectadores'),
     'pvp_watch.watch': ('Watch match', 'Assistir à partida'),
@@ -555,6 +564,14 @@ STRINGS.update({
 })
 
 SPANISH = {
+    'nat.reserve': 'Reservar UDP 47400 por NAT-PMP para mi próxima sesión como anfitrión P2P. Renovar cada 30 s y liberar al salir.',
+    'nat.title': 'Gestión de NAT',
+    'nat.check': 'Comprobar NAT',
+    'nat.hint': 'Prueba UDP antes de jugar. Ambos deben elegir P2P.',
+    'nat.running': 'Comprobando UDP…',
+    'nat.error': 'No se pudo comprobar la red.',
+    'nat.done': 'Diagnóstico terminado.',
+    'nat.direct': 'Conexión P2P directa',
     'pvp_watch.manual': '¿Quieres introducir una invitación manualmente?',
     'pvp_watch.allow': 'Permitir espectadores',
     'pvp_watch.watch': 'Observar partida',

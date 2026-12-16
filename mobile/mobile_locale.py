@@ -19,6 +19,13 @@ def tr(message, **values):
 
 # Spanish source text maps to English and Brazilian Portuguese.
 TRANSLATIONS = {
+    'Gestión de NAT': ('NAT settings', 'Gestão de NAT'),
+    'Comprobar NAT': ('Check NAT', 'Testar NAT'),
+    'Prueba UDP antes de jugar. Ambos deben elegir P2P.': ('Test UDP before playing. Both players must select P2P.', 'Teste o UDP antes de jogar. Ambos devem escolher P2P.'),
+    'Comprobando UDP…': ('Checking UDP…', 'Testando UDP…'),
+    'No se pudo comprobar la red.': ('Network check failed.', 'Falha ao testar a rede.'),
+    'Diagnóstico terminado.': ('Check complete.', 'Teste concluído.'),
+    'Conexión P2P directa': ('Direct P2P connection', 'Conexão P2P direta'),
     'Observar sala seleccionada': ('Watch selected room', 'Assistir à sala selecionada'),
     'Permitir espectadores': ('Allow spectators', 'Permitir espectadores'),
     'Observar partida': ('Watch match', 'Assistir à partida'),
