@@ -824,8 +824,7 @@ def online_open(args, core, is_host, tag, nick):
             relay = (server_addr, bytes.fromhex(room['token']))
             node = node_mod.Node(core, 1, 0, 0, [0, 1], delay=args.delay, tag=tag, name=nick, first_capture=1,
                                  sock=sock, relay=relay, relay_only=getattr(args, 'relay_only', False),
-                                 epoch=getattr(args, 'session_epoch', 0), quic=QuicLink(True, bytes.fromhex(room['quic_key'])) if quic else None,
-                                 quic_relay=quic)
+                                 epoch=getattr(args, 'session_epoch', 0), quic=QuicLink(True, bytes.fromhex(room['quic_key'])) if quic else None)
             print(f"host: room {room['id']} is open on the server (delay {args.delay} frames, state tag {tag}). "
                   f"Waiting for the guest ...")
             return node, poller
@@ -843,8 +842,7 @@ def online_open(args, core, is_host, tag, nick):
         node = node_mod.Node(core, 2, 1, 0, [0, 1], delay=room['delay'], tag=tag, name=nick, host=host_addr,
                              first_capture=1, sock=sock, relay=relay, cands=cands,
                              relay_only=getattr(args, 'relay_only', False), epoch=getattr(args, 'session_epoch', 0),
-                             quic=QuicLink(False, bytes.fromhex(room['quic_key'])) if quic else None,
-                             quic_relay=quic)
+                             quic=QuicLink(False, bytes.fromhex(room['quic_key'])) if quic else None)
         print(f"guest: joined room {args.room} ({room['host']['nick']}), connecting (delay {room['delay']} frames, "
               f"state tag {tag}) ...")
         return node, None
@@ -1332,7 +1330,7 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                     return 1
                 if (not node.started and node.quic.started_at is not None
                         and time.monotonic() - max(node.quic.started_at, quic_startup_from) >= 25):
-                    print('failed: no se pudo iniciar la partida por QUIC directo.')
+                    print('failed: estas redes no permitieron establecer QUIC directo.')
                     return 1
             if fixture_deadline and not node.started and time.monotonic() >= fixture_deadline:
                 print(f'ZeroTier: conexión agotada. {fixture_udp_timeout(node)}', flush=True)
@@ -1345,8 +1343,7 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
             if server_mode or local_link is not None:
                 path = node.path_summary()                  # direct (hole punched) or relay (through the server)
                 if path != last_path:
-                    quic_labels = {'direct': 'QUIC directo', 'relay': 'QUIC por Jellymangel'}
-                    mode = quic_labels.get(path, path) if node.quic is not None else path
+                    mode = 'QUIC directo' if node.quic is not None and path == 'direct' else path
                     print(f'connection: {mode}', flush=True)
                     last_path = path
             restarting = restart is not None and restart.previous is not None

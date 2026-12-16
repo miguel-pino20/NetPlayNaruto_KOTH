@@ -12,21 +12,16 @@ from aioquic.quic.events import ConnectionTerminated, DatagramFrameReceived, Han
 from aioquic.quic.packet import QuicPacketType, pull_quic_header
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, x25519
-
-KEY_REQUEST = b"QK1?"
-KEY_REPLY = b"QK1!"
+from cryptography.hazmat.primitives.asymmetric import ec
 
 
 class QuicLink:
     max_payload = 1100
 
-    def __init__(self, host, token=None, *, local=False):
+    def __init__(self, host, token, *, local=False):
         self.local = local
         self.host = host
-        self.key = self._derive_key(token) if token is not None else None
-        self.exchange = x25519.X25519PrivateKey.generate() if token is None else None
-        self.last_exchange = None
+        self.key = hmac.digest(token, b'un5-pvp-quic/1', hashlib.sha256)
         self.config = QuicConfiguration(is_client=not host, alpn_protocols=['un5-pvp-quic/1'],
                                         max_datagram_frame_size=1200, idle_timeout=30)
         if host:
@@ -48,40 +43,6 @@ class QuicLink:
         self.started_at = None
         self.last_probe = {}
 
-    @staticmethod
-    def _derive_key(secret):
-        return hmac.digest(secret, b'un5-pvp-quic/1', hashlib.sha256)
-
-    def ask_key(self, send):
-        if self.exchange is None or self.host or self.key is not None:
-            return
-        now = time.monotonic()
-        if self.last_exchange is None or now - self.last_exchange >= 0.5:
-            self.last_exchange = now
-            send(KEY_REQUEST + self.exchange.public_key().public_bytes_raw())
-
-    def receive_key(self, data, send):
-        if self.exchange is None or self.closed:
-            return
-        own_key = self.exchange.public_key().public_bytes_raw()
-        if self.host and len(data) == 36 and data.startswith(KEY_REQUEST):
-            public = data[4:]
-            try:
-                shared = self.exchange.exchange(x25519.X25519PublicKey.from_public_bytes(public))
-            except ValueError:
-                return
-            key = self._derive_key(shared)
-            if self.connection is None or self.key == key:
-                self.key = key
-                send(KEY_REPLY + public + own_key)
-        elif (not self.host and self.key is None and len(data) == 68
-              and data.startswith(KEY_REPLY + own_key)):
-            try:
-                shared = self.exchange.exchange(x25519.X25519PublicKey.from_public_bytes(data[36:]))
-            except ValueError:
-                return
-            self.key = self._derive_key(shared)
-
     def _signature(self, direction, packet):
         return hmac.digest(self.key, direction + packet, hashlib.sha256)[:16]
 
@@ -99,8 +60,6 @@ class QuicLink:
         now = time.monotonic()
         if self.started_at is None:
             self.started_at = now
-        if self.key is None:
-            return
         if self.ready and addr == self.address:
             self.connection.send_datagram_frame(data)
             self._flush(now, send)
@@ -108,23 +67,18 @@ class QuicLink:
             self.last_probe[addr] = now
             self._send(b'P', addr, send)
 
-    def receive(self, data, addr, send, *, fallback=False):
-        if self.closed or self.key is None:
+    def receive(self, data, addr, send):
+        if self.closed:
             return
         signature, packet = data[:16], data[16:]
         direction = b'G' if self.host else b'H'
         if not packet or not hmac.compare_digest(signature, self._signature(direction, packet)):
             return
         if self.address is not None and addr != self.address:
-            switch = (fallback and not self.ready
-                      and ((self.host and packet[:1] == b'Q') or (not self.host and packet == b'P')))
-            if not switch:
-                return
-            self.connection = None
-            self.address = None
+            return
         now = time.monotonic()
         if packet == b'P':
-            if self.host and self.local and self.connection is None:
+            if self.host and self.connection is None:
                 self.send(b'', addr, send)
             if not self.host and self.connection is None:
                 self.address = addr

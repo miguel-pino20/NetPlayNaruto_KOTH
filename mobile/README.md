@@ -40,8 +40,8 @@ el **slot 1 de ARMSX2** antes de jugar.
 
 En **QUIC**, ambos jugadores seleccionan el mismo transporte. P1 pulsa **Crear sala
 QUIC** y P2 selecciona esa sala. Android y PC pueden compartir salas QUIC por
-Internet sin VPN. Si las redes impiden la conexión directa, Jellymangel
-reenvía los paquetes QUIC cifrados.
+Internet sin VPN. Jellymangel presenta a los jugadores. Si las redes impiden
+una ruta directa, el modo QUIC termina con un error de conexión.
 
 ### Prueba QUIC local sin Discord
 

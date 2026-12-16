@@ -63,9 +63,9 @@ pública de cada jugador. Esto permite registrar redes móviles aunque HTTPS
 y UDP salgan por IP públicas distintas. Las salas QUIC funcionan sin VPN ni
 Discord.
 
-El enlace intenta primero conectarse directamente. Si la red lo bloquea, el
-coordinador reenvía los datagramas cifrados. El registro indica
-`connection: QUIC directo` o `connection: QUIC por Jellymangel`.
+Jellymangel presenta a los jugadores y la partida usa únicamente una ruta
+directa. El registro indica `connection: QUIC directo` al establecerla. Si las
+redes impiden esa ruta, el intento termina con un error de conexión.
 
 ## Partida de dos jugadores por ZeroTier
 

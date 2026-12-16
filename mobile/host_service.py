@@ -122,8 +122,6 @@ def main():
                     report('waiting', tr('HOST P1 · Sala publicada en el servidor UN5. Esperando jugador 2.'))
                 elif line == 'connection: QUIC directo':
                     report('waiting', tr('Conexión QUIC directa'))
-                elif line == 'connection: QUIC por Jellymangel':
-                    report('waiting', tr('Conexión QUIC por Jellymangel'))
                 elif line.startswith('guest:'):
                     report('waiting', 'CLIENTE P2 · ' + line)
                 elif line.startswith('waiting for the other PC'):

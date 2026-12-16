@@ -30,7 +30,7 @@ class RestartTests(unittest.TestCase):
         core.selection_words.return_value = []
         return core
 
-    def connect(self, *, relay=False, legacy=False, quic=False, quic_local=False, force_quic_relay=False):
+    def connect(self, *, relay=False, legacy=False, quic=False, quic_local=False, block_direct=False):
         route = None
         self.relay = None
         self.forwarded = []
@@ -46,30 +46,30 @@ class RestartTests(unittest.TestCase):
                 from quic_link import QuicLink
             except ModuleNotFoundError as error:
                 self.skipTest(str(error))
-            key = b'test invitation!' if quic_local or force_quic_relay else None
+            key = b'test invitation!'
             host_link = QuicLink(True, key, local=quic_local)
             guest_link = QuicLink(False, key, local=quic_local)
         self.host = node.Node(self.core(), 1, 0, 0, [0, 1], relay=route, relay_only=relay, generic=True,
-                              quic=host_link, quic_relay=force_quic_relay)
+                              quic=host_link)
         self.addCleanup(self.host.sock.close)
         host_address = ('127.0.0.1', self.host.sock.getsockname()[1])
         guest_route = (route[0], b'guestkey') if quic else route
         self.guest = node.Node(self.core(), 2, 1, 0, [0, 1], host=host_address,
-                               relay=guest_route, relay_only=relay, generic=True, quic=guest_link,
-                               quic_relay=force_quic_relay)
+                               relay=guest_route, relay_only=relay, generic=True, quic=guest_link)
         self.addCleanup(self.guest.sock.close)
         if relay or quic:
             self.host.add_expected_peer(2, 1, ('127.0.0.1', self.guest.sock.getsockname()[1]))
         self.paths = [self.directory / 'host.stop', self.directory / 'guest.stop']
         self.host_restart = restart.Restart(self.paths[0], self.host)
         self.guest_restart = None if legacy else restart.Restart(self.paths[1], self.guest)
-        if force_quic_relay:
+        if block_direct:
             for player in (self.host, self.guest):
-                original_send = player._send_quic_udp
-                player._send_quic_udp = lambda data, addr, send=original_send: (
+                send_udp = player._send_udp
+                player._send_udp = lambda data, addr, send=send_udp: (
                     send(data, addr) if addr == route[0] else None)
-        self.run_for(6 if force_quic_relay else 2)
-        self.assertTrue(self.host.started and self.guest.started)
+        self.run_for(6 if block_direct else 2)
+        if not block_direct:
+            self.assertTrue(self.host.started and self.guest.started)
 
     def forward(self):
         while self.relay:
@@ -130,11 +130,10 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.host_restart.detail, 'restarted')
         self.assertEqual(self.guest_restart.detail, 'restarted')
 
-    def test_quic_uses_encrypted_relay_when_direct_packets_are_blocked(self):
-        self.connect(quic=True, force_quic_relay=True)
-        self.assertEqual((self.host.path_summary(), self.guest.path_summary()), ('relay', 'relay'))
-        self.assertTrue(self.forwarded)
-        self.assertTrue(all(packet[16:17] in (b'P', b'Q') for packet in self.forwarded))
+    def test_quic_does_not_start_or_use_relay_when_direct_packets_are_blocked(self):
+        self.connect(quic=True, block_direct=True)
+        self.assertFalse(self.host.started or self.guest.started)
+        self.assertFalse(self.forwarded)
 
     def test_quic_local_accepts_guest_with_shared_invitation(self):
         self.connect(quic_local=True)
@@ -156,7 +155,7 @@ class RestartTests(unittest.TestCase):
         self.assertNotEqual(self.host.session, old_session)
         self.assertEqual(self.host.session, self.guest.session)
         self.assertTrue(self.host.started and self.guest.started)
-        self.assertEqual({packet[:4] for packet in self.forwarded}, {b'QK1?', b'QK1!'})
+        self.assertFalse(self.forwarded)
 
     def test_host_can_request_and_guest_accept_over_relay(self):
         self.connect(relay=True)
