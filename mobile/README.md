@@ -30,7 +30,8 @@ el **slot 1 de ARMSX2** antes de jugar.
    carpeta privada de Netplay no lo instala en ARMSX2.
 3. Host P1 crea la partida; Cliente P2 selecciona Directo/ZeroTier e introduce
    la IP del host, o elige **Netplay** o **QUIC** y selecciona una sala del listado.
-   El servidor principal exige autorización de Discord para entrar como cliente.
+   Netplay exige sesión de Discord en Android. QUIC puede solicitar la entrada
+   como invitado, sujeta a las reglas del servidor de salas.
 4. La app descarga y verifica estado y símbolos privados si faltan o cambiaron.
    Si ya existe una copia válida, la reutiliza. Abre ARMSX2 y pide Reanudar.
 5. Prepara los puertos virtuales como DualShock2 si estaban desconectados,
@@ -39,8 +40,8 @@ el **slot 1 de ARMSX2** antes de jugar.
    El cliente introduce la IP ZeroTier del host. El relay principal usa sus salas.
 
 En **QUIC**, ambos jugadores seleccionan el mismo transporte. P1 pulsa **Crear sala
-QUIC** y P2 selecciona esa sala. Android y PC pueden compartir salas QUIC.
-Si las redes impiden la conexión directa, el intento termina y puedes crear otra
+QUIC** y P2 selecciona esa sala. Android y PC pueden compartir salas QUIC por
+Internet sin VPN. Si las redes impiden la conexión directa, el intento termina y puedes crear otra
 sala usando Netplay.
 
 ### Prueba QUIC local sin Discord

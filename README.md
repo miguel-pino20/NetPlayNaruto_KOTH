@@ -59,7 +59,8 @@ Consulta [las instrucciones de AppImage](appimage/README.md) para distribuirlo y
 
 Ambos jugadores seleccionan **Casual → QUIC**. P1 crea la sala y P2 la selecciona
 en la lista. El registro muestra `connection: QUIC directo` cuando empieza a
-recibir datos del rival. El enlace usa datagramas QUIC. Si los routers impiden
+recibir datos del rival. La partida viaja por QUIC directo entre los jugadores
+sin VPN. El servidor UDP ayuda a negociar el enlace. Si los routers impiden
 una ruta directa, el intento termina con un error de conexión.
 
 Tourney sirve la lista de salas y gestiona su seguimiento y cierre. Al crear o

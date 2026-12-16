@@ -1857,7 +1857,7 @@ class MobileApp(App):
             if role == 'guest' and transport in ('server', 'quic'):
                 if not room_id:
                     raise ValueError(tr('Selecciona una sala de la lista.'))
-                if not self.account.session:
+                if transport == 'server' and not self.account.session:
                     raise ValueError(tr('Inicia sesión con Discord para entrar al servidor principal.'))
             self.persist()
         except Exception as error:

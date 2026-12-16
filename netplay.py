@@ -770,7 +770,7 @@ def online_open(args, core, is_host, tag, nick):
         api = netlink.quic_room_api(api_url or args.server) if quic else netlink.Api(api_url or args.server)
         session_token = os.environ.get('UN5_FIXTURE_LOGIN' if getattr(args, 'fixture_relay', False)
                                        else 'UN5_NETPLAY_SESSION', '')
-        if not is_host and (session_token or getattr(args, 'koth_relay', False)):
+        if not is_host and (quic or session_token or getattr(args, 'koth_relay', False)):
             api_call(api_url, 'POST', f'/rooms/{args.room}/allow', {}, token=session_token)
         server_addr = netlink.resolve(args.server)
         sock = netlink.open_socket(args.port if is_host else args.bind_port)
@@ -815,7 +815,7 @@ def online_open(args, core, is_host, tag, nick):
             relay = (server_addr, bytes.fromhex(room['token']))
             node = node_mod.Node(core, 1, 0, 0, [0, 1], delay=args.delay, tag=tag, name=nick, first_capture=1,
                                  sock=sock, relay=relay, relay_only=getattr(args, 'relay_only', False),
-                                 epoch=getattr(args, 'session_epoch', 0), quic=QuicLink(True, relay[1]) if quic else None)
+                                 epoch=getattr(args, 'session_epoch', 0), quic=QuicLink(True) if quic else None)
             print(f"host: room {room['id']} is open on the server (delay {args.delay} frames, state tag {tag}). "
                   f"Waiting for the guest ...")
             return node, poller
@@ -832,7 +832,7 @@ def online_open(args, core, is_host, tag, nick):
         node = node_mod.Node(core, 2, 1, 0, [0, 1], delay=room['delay'], tag=tag, name=nick, host=host_addr,
                              first_capture=1, sock=sock, relay=relay, cands=cands,
                              relay_only=getattr(args, 'relay_only', False), epoch=getattr(args, 'session_epoch', 0),
-                             quic=QuicLink(False, relay[1]) if quic else None)
+                             quic=QuicLink(False) if quic else None)
         print(f"guest: joined room {args.room} ({room['host']['nick']}), connecting (delay {room['delay']} frames, "
               f"state tag {tag}) ...")
         return node, None

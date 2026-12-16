@@ -2767,7 +2767,7 @@ class Launcher(tk.Tk):
             sync()
 
     def _launch(self, role, transport='netplay'):
-        if role == "guest":                               # the server decides first (same IP / same account)
+        if role == "guest" and transport != 'quic':       # QUIC requests authorization in the worker
             self._log(tr("run.permission"), "info")
             self._set_status("LOADING", BLUE)
             self._set_buttons(True)
@@ -2795,8 +2795,11 @@ class Launcher(tk.Tk):
         # A sessao de Discord vai so para o placar (scoreboard.py) enviar o resultado ao site; UN5_NETPLAY_SESSION
         # nao e usado aqui para nao ligar presenca/allow do netplay casual.
         session = getattr(self.backend, 'session', '') or ''
+        session_env = {'UN5_SCOREBOARD_SESSION': session} if session else {}
+        if session and transport == 'quic':
+            session_env['UN5_NETPLAY_SESSION'] = session
         self._spawn(args, label, allow_missing_symbols=(role == "guest"),
-                    session_env={'UN5_SCOREBOARD_SESSION': session} if session else None, cfg=cfg)
+                    session_env=session_env, cfg=cfg)
 
     def solo(self):
         if not self._pick_game():

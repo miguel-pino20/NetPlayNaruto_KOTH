@@ -33,6 +33,7 @@ class RestartTests(unittest.TestCase):
     def connect(self, *, relay=False, legacy=False, quic=False, quic_local=False):
         route = None
         self.relay = None
+        self.forwarded = []
         if relay or quic:
             self.relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.addCleanup(self.relay.close)
@@ -45,15 +46,16 @@ class RestartTests(unittest.TestCase):
                 from quic_link import QuicLink
             except ModuleNotFoundError as error:
                 self.skipTest(str(error))
-            key = b'test invitation!' if quic_local else route[1]
+            key = b'test invitation!' if quic_local else None
             host_link = QuicLink(True, key, local=quic_local)
             guest_link = QuicLink(False, key, local=quic_local)
         self.host = node.Node(self.core(), 1, 0, 0, [0, 1], relay=route, relay_only=relay, generic=True,
                               quic=host_link)
         self.addCleanup(self.host.sock.close)
         host_address = ('127.0.0.1', self.host.sock.getsockname()[1])
+        guest_route = (route[0], b'guestkey') if quic else route
         self.guest = node.Node(self.core(), 2, 1, 0, [0, 1], host=host_address,
-                               relay=route, relay_only=relay, generic=True, quic=guest_link)
+                               relay=guest_route, relay_only=relay, generic=True, quic=guest_link)
         self.addCleanup(self.guest.sock.close)
         if relay or quic:
             self.host.add_expected_peer(2, 1, ('127.0.0.1', self.guest.sock.getsockname()[1]))
@@ -71,7 +73,10 @@ class RestartTests(unittest.TestCase):
                 return
             if not datagram.startswith(netlink.MAGIC + b'F'):
                 continue
-            target = self.guest if source[1] == self.host.sock.getsockname()[1] else self.host
+            from_host = source[1] == self.host.sock.getsockname()[1]
+            sender, target = (self.host, self.guest) if from_host else (self.guest, self.host)
+            self.assertEqual(datagram[5:13], sender.relay_token)
+            self.forwarded.append(datagram[13:])
             self.relay.sendto(netlink.MAGIC + b'D' + datagram[13:], ('127.0.0.1', target.sock.getsockname()[1]))
 
     def run_for(self, seconds, *, reload=True):
@@ -126,18 +131,20 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.host.path_summary(), 'direct')
 
     def test_quic_keeps_direct_route_after_restart(self):
-        with patch.object(node.Node, '_send_relay', side_effect=AssertionError('QUIC forwarded game data')):
-            self.connect(quic=True)
-            self.assertTrue(self.host.quic.ready and self.guest.quic.ready)
-            self.assertEqual((self.host.path_summary(), self.guest.path_summary()), ('direct', 'direct'))
-            old_session = self.host.session
-            self.choose(0, 'request')
-            self.run_for(1)
-            self.choose(1, 'accept')
-            self.run_for(3)
-            self.assertNotEqual(self.host.session, old_session)
-            self.assertEqual(self.host.session, self.guest.session)
-            self.assertTrue(self.host.started and self.guest.started)
+        self.connect(quic=True)
+        self.assertTrue(self.host.quic.ready and self.guest.quic.ready)
+        self.assertNotEqual(self.host.relay_token, self.guest.relay_token)
+        self.assertEqual(self.host.quic.key, self.guest.quic.key)
+        self.assertEqual((self.host.path_summary(), self.guest.path_summary()), ('direct', 'direct'))
+        old_session = self.host.session
+        self.choose(0, 'request')
+        self.run_for(1)
+        self.choose(1, 'accept')
+        self.run_for(3)
+        self.assertNotEqual(self.host.session, old_session)
+        self.assertEqual(self.host.session, self.guest.session)
+        self.assertTrue(self.host.started and self.guest.started)
+        self.assertEqual({packet[:4] for packet in self.forwarded}, {b'QK1?', b'QK1!'})
 
     def test_host_can_request_and_guest_accept_over_relay(self):
         self.connect(relay=True)

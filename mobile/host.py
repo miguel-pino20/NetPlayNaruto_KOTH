@@ -238,7 +238,7 @@ def run_host(config, report):
             argv = session_arguments(config)
         else:
             os.environ.pop('UN5_NETPLAY_SESSION', None)
-            if config.get('role') == 'guest':
+            if config.get('role') == 'guest' and config['transport'] == 'server':
                 raise ValueError(tr('Inicia sesión con Discord para entrar al servidor principal.'))
         if config.get('role') == 'guest':
             from netlink import Api, DEFAULT_API_URL, quic_room_api

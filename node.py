@@ -369,6 +369,8 @@ class Node:
                 break
             if self.quic is None:
                 yield data, addr
+            elif addr == self.relay_addr and data.startswith(netlink.MAGIC + b'D'):
+                self.quic.receive_key(data[5:], self._send_relay)
             elif (self.quic.local and self.is_host and not self.peers
                   or any(self._known_ip(peer, addr) for peer in self.peers.values())):
                 for packet in self.quic.receive(data, addr, self._send_udp):
@@ -730,6 +732,8 @@ class Node:
         self._recv()
         if self.quic is not None:
             self.quic.tick(self._send_udp)
+            if self.relay is not None:
+                self.quic.ask_key(self._send_relay)
         if self.score_challenge:
             self._request_score_round()
         self._send_hello()                                  # until every peer answered with DATA
