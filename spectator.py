@@ -353,6 +353,10 @@ def zerotier_sources(room_id, tag, address):
 def selected_pvp_room(room, *, direct, api=None, zerotier_address=""):
     """Resolve a listed PvP room without occupying a player slot."""
     room_id = '' if direct else room['id']
+    if not direct:
+        from netlink import DEFAULT_API_URL, is_quic_room, quic_room_api
+        if is_quic_room(room):
+            api = quic_room_api(DEFAULT_API_URL)
     details = room if direct else api.get_room(room_id)
     tag = details['tag']
     if direct:

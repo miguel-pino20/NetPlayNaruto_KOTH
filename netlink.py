@@ -23,14 +23,12 @@ UN6_ORIGINAL_STATE_TAG = '613a17e2973ea6a8'
 UN6_ORIGINAL_SYMBOLS_TAG = 'e785298325987dad'
 QUIC_ROOM_PREFIX = 'QUIC-'
 QUIC_TOURNEY_URL = 'https://narutimateonline.servegame.com'
+QUIC_SERVER = '207.180.228.141:47605'
 
 
 def quic_room_api(default_url, timeout=8.0):
-    coordinator = Api(default_url, timeout=timeout)
-    tourney = os.environ.get('UN5_QUIC_TOURNEY_URL', QUIC_TOURNEY_URL).strip()
-    if tourney:
-        return Api(tourney, timeout=timeout, prefix='/api/netplay/quic', coordinator=coordinator)
-    return coordinator
+    tourney = os.environ.get('UN5_QUIC_TOURNEY_URL', '').strip() or QUIC_TOURNEY_URL
+    return Api(tourney, timeout=timeout, prefix='/api/netplay/quic')
 
 
 QUIC_LOCAL_NETWORKS = tuple(map(IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
@@ -153,11 +151,12 @@ def open_socket(bind_port=0, bind="0.0.0.0"):
     return s
 
 
-def whoami(sock, server_addr, tries=6):
+def whoami(sock, server_addr, tries=6, *, proof=False):
     """The public (ip, port) the server sees for THIS socket. The same socket must then be used for the match, so the
     NAT mapping that the other player will punch through is the one the server just saw."""
     nonce = os.urandom(16)
-    packet = (MAGIC + b"W" + nonce).ljust(64, b"\0")
+    marker = b"Q" if proof else b"W"
+    packet = (MAGIC + marker + nonce).ljust(128 if proof else 64, b"\0")
     old = sock.gettimeout()
     try:
         for _ in range(tries):
@@ -171,9 +170,11 @@ def whoami(sock, server_addr, tries=6):
                     break
                 except OSError:
                     continue
-                if addr == server_addr and data[:5] == MAGIC + b"W" and data[5:21] == nonce:
-                    ip, _, port = data[21:].decode("ascii", "replace").rpartition(":")
-                    return ip, int(port)
+                if addr == server_addr and data[:5] == MAGIC + marker and data[5:21] == nonce:
+                    endpoint, _, cookie = data[21:].decode("ascii", "replace").partition(" ")
+                    ip, _, port = endpoint.rpartition(":")
+                    address = str(IPv4Address(ip)), int(port)
+                    return (address, cookie) if proof else address
     finally:
         sock.settimeout(old)
     raise ServerError(f"the server did not answer on UDP {server_addr[0]}:{server_addr[1]} "
@@ -232,12 +233,11 @@ class _Progress:
 
 
 class Api:
-    def __init__(self, server, timeout=8.0, prefix="", coordinator=None):
+    def __init__(self, server, timeout=8.0, prefix=""):
         self.https = str(server or "").strip().lower().startswith("https://")
         self.host, self.port = parse_server(server, 443 if self.https else DEFAULT_PORT)
         self.timeout = timeout
         self.prefix = prefix
-        self.coordinator = coordinator
 
     def _conn(self, timeout=None):
         if self.https:
@@ -274,17 +274,20 @@ class Api:
     def get_room(self, room_id):
         return self._req("GET", f"/rooms/{quote(room_id)}")
 
-    def create_room(self, nick, delay, tag, sym, addr, lan):
-        # The rendezvous service validates the peer address against the HTTP client.
-        api = self.coordinator or self
-        return api._req("POST", "/rooms", dict(nick=nick, delay=delay, tag=tag, sym=sym, addr=list(addr), lan=lan))
+    def create_room(self, nick, delay, tag, sym, addr, lan, *, proof=None):
+        body = dict(nick=nick, delay=delay, tag=tag, sym=sym, addr=list(addr), lan=lan)
+        if proof is not None:
+            body['proof'] = proof
+        return self._req("POST", "/rooms", body)
 
     def poll(self, room_id, token, status):
         return self._room_request("GET", f"/rooms/{quote(room_id)}/poll", token, status=status)
 
-    def join_room(self, room_id, nick, addr, lan):
-        api = self.coordinator or self
-        return api._req("POST", f"/rooms/{quote(room_id)}/join", dict(nick=nick, addr=list(addr), lan=lan))
+    def join_room(self, room_id, nick, addr, lan, *, proof=None):
+        body = dict(nick=nick, addr=list(addr), lan=lan)
+        if proof is not None:
+            body['proof'] = proof
+        return self._req("POST", f"/rooms/{quote(room_id)}/join", body)
 
     def close_room(self, room_id, token):
         return self._room_request("DELETE", f"/rooms/{quote(room_id)}", token)

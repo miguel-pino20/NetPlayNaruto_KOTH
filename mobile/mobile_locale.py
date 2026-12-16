@@ -255,6 +255,7 @@ TRANSLATIONS = {
     'Invitación QUIC local': ('Local QUIC invitation', 'Convite QUIC local'),
     'Prueba QUIC local': ('Local QUIC test', 'Teste QUIC local'),
     'Crear sala QUIC': ('Create QUIC room', 'Criar sala QUIC'),
+    'Conexión QUIC por Jellymangel': ('QUIC connection via Jellymangel', 'Conexão QUIC via Jellymangel'),
     'Conexión QUIC directa': ('Direct QUIC connection', 'Conexão QUIC direta'),
     'Crear partida como jugador 1': (
         'Host a match as player 1',

@@ -2796,8 +2796,6 @@ class Launcher(tk.Tk):
         # nao e usado aqui para nao ligar presenca/allow do netplay casual.
         session = getattr(self.backend, 'session', '') or ''
         session_env = {'UN5_SCOREBOARD_SESSION': session} if session else {}
-        if session and transport == 'quic':
-            session_env['UN5_NETPLAY_SESSION'] = session
         self._spawn(args, label, allow_missing_symbols=(role == "guest"),
                     session_env=session_env, cfg=cfg)
 

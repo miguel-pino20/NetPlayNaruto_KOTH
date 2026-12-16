@@ -770,11 +770,16 @@ def online_open(args, core, is_host, tag, nick):
         api = netlink.quic_room_api(api_url or args.server) if quic else netlink.Api(api_url or args.server)
         session_token = os.environ.get('UN5_FIXTURE_LOGIN' if getattr(args, 'fixture_relay', False)
                                        else 'UN5_NETPLAY_SESSION', '')
-        if not is_host and (quic or session_token or getattr(args, 'koth_relay', False)):
+        if not quic and not is_host and (session_token or getattr(args, 'koth_relay', False)):
             api_call(api_url, 'POST', f'/rooms/{args.room}/allow', {}, token=session_token)
-        server_addr = netlink.resolve(args.server)
+        server_addr = netlink.resolve(netlink.QUIC_SERVER if quic else args.server)
         sock = netlink.open_socket(args.port if is_host else args.bind_port)
-        pub = netlink.whoami(sock, server_addr)
+        proof_args = {}
+        if quic:
+            pub, proof = netlink.whoami(sock, server_addr, proof=True)
+            proof_args['proof'] = proof
+        else:
+            pub = netlink.whoami(sock, server_addr)
         local_port = sock.getsockname()[1]
         lan = [] if getattr(args, 'relay_only', False) else netlink.lan_candidates(local_port)
         if getattr(args, 'pvp_spectators', None) and getattr(args, 'pvp_spectator_address', ''):
@@ -788,15 +793,19 @@ def online_open(args, core, is_host, tag, nick):
                 lan = [candidate, *(entry for entry in lan if entry != candidate)][:6]
         print(f'online: the server sees this PC as {pub[0]}:{pub[1]} (UDP)')
         if is_host and args.delay <= 0:
-            args.delay = auto_delay(sock, server_addr)
-            print(f'input delay: {args.delay} frames (automatic, from your ping to the server)')
+            if quic:
+                args.delay, args.auto_delay = LAN_DELAY, True
+            else:
+                args.delay = auto_delay(sock, server_addr)
+                print(f'input delay: {args.delay} frames (automatic, from your ping to the server)')
         if is_host:
             sym_tag = symbols_tag(args.symbols)
             room_nick = netlink.QUIC_ROOM_PREFIX + nick[:10] if quic else nick
             if not quic and room_nick.startswith(netlink.QUIC_ROOM_PREFIX):
                 room_nick = room_nick.lower()
-            room = api.create_room(room_nick, args.delay, tag, sym_tag, pub, lan)
-            report_online_presence(api_url, 'host', room['id'], session_token)
+            room = api.create_room(room_nick, args.delay, tag, sym_tag, pub, lan, **proof_args)
+            if not quic:
+                report_online_presence(api_url, 'host', room['id'], session_token)
             publish_fixture_room = getattr(args, 'publish_fixture_room', None)
             if publish_fixture_room:
                 api.poll(room['id'], room['token'], 'waiting')
@@ -815,24 +824,27 @@ def online_open(args, core, is_host, tag, nick):
             relay = (server_addr, bytes.fromhex(room['token']))
             node = node_mod.Node(core, 1, 0, 0, [0, 1], delay=args.delay, tag=tag, name=nick, first_capture=1,
                                  sock=sock, relay=relay, relay_only=getattr(args, 'relay_only', False),
-                                 epoch=getattr(args, 'session_epoch', 0), quic=QuicLink(True) if quic else None)
+                                 epoch=getattr(args, 'session_epoch', 0), quic=QuicLink(True, bytes.fromhex(room['quic_key'])) if quic else None,
+                                 quic_relay=quic)
             print(f"host: room {room['id']} is open on the server (delay {args.delay} frames, state tag {tag}). "
                   f"Waiting for the guest ...")
             return node, poller
-        room = api.join_room(args.room, nick, pub, lan)
+        room = api.join_room(args.room, nick, pub, lan, **proof_args)
         if room['tag'] != tag:
             print(f"failed: your match state ({tag}) is not the host's ({room['tag']}). Use --fetch-state, or the "
                   f"host's UN5-partida.p2s.")
             sock.close()
             return None, None
-        report_online_presence(api_url, 'guest', args.room, session_token)
+        if not quic:
+            report_online_presence(api_url, 'guest', args.room, session_token)
         host_addr = tuple(room['host']['addr'])
         cands = [tuple(c) for c in room['host'].get('lan', [])] if host_addr[0] == pub[0] else []
         relay = (server_addr, bytes.fromhex(room['token']))
         node = node_mod.Node(core, 2, 1, 0, [0, 1], delay=room['delay'], tag=tag, name=nick, host=host_addr,
                              first_capture=1, sock=sock, relay=relay, cands=cands,
                              relay_only=getattr(args, 'relay_only', False), epoch=getattr(args, 'session_epoch', 0),
-                             quic=QuicLink(False) if quic else None)
+                             quic=QuicLink(False, bytes.fromhex(room['quic_key'])) if quic else None,
+                             quic_relay=quic)
         print(f"guest: joined room {args.room} ({room['host']['nick']}), connecting (delay {room['delay']} frames, "
               f"state tag {tag}) ...")
         return node, None
@@ -1240,7 +1252,8 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
         except ValueError:
             pass
     presence_stop = threading.Event()
-    if server_mode and not getattr(args, 'fixture_relay', False) and os.environ.get('UN5_NETPLAY_SESSION'):
+    if (server_mode and not getattr(args, 'quic', False)
+            and not getattr(args, 'fixture_relay', False) and os.environ.get('UN5_NETPLAY_SESSION')):
         def presence_loop():
             from discord_auth import AccountError, api_call
             while not presence_stop.is_set():
@@ -1332,7 +1345,8 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
             if server_mode or local_link is not None:
                 path = node.path_summary()                  # direct (hole punched) or relay (through the server)
                 if path != last_path:
-                    mode = 'QUIC directo' if node.quic is not None and path == 'direct' else path
+                    quic_labels = {'direct': 'QUIC directo', 'relay': 'QUIC por Jellymangel'}
+                    mode = quic_labels.get(path, path) if node.quic is not None else path
                     print(f'connection: {mode}', flush=True)
                     last_path = path
             restarting = restart is not None and restart.previous is not None

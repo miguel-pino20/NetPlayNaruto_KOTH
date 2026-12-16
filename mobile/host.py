@@ -227,7 +227,12 @@ def run_host(config, report):
     state, symbols = paths(config['directory'], config['game'])
     if not state.is_file() or not symbols.is_file():
         raise ValueError(tr('Prepara primero los archivos compartidos.'))
-    if config.get('transport') in ('server', 'quic'):
+    if config.get('transport') == 'quic' and config.get('role') == 'guest':
+        from netlink import DEFAULT_API_URL, quic_room_api
+        room = quic_room_api(DEFAULT_API_URL).get_room(config['room_id'])
+        if room.get('tag') != file_tag(state):
+            raise ValueError(tr('La sala no usa el estado del juego seleccionado.'))
+    if config.get('transport') == 'server':
         from appdata import load_session, clear_session
         from discord_auth import api_call, AccountError, account_game_nick
         token, account = load_session()
@@ -243,12 +248,11 @@ def run_host(config, report):
             argv = session_arguments(config)
         else:
             os.environ.pop('UN5_NETPLAY_SESSION', None)
-            if config.get('role') == 'guest' and config['transport'] == 'server':
+            if config.get('role') == 'guest':
                 raise ValueError(tr('Inicia sesión con Discord para entrar al servidor principal.'))
         if config.get('role') == 'guest':
-            from netlink import Api, DEFAULT_API_URL, quic_room_api
-            api = quic_room_api(DEFAULT_API_URL) if config['transport'] == 'quic' else Api(DEFAULT_API_URL)
-            room = api.get_room(config['room_id'])
+            from netlink import Api, DEFAULT_API_URL
+            room = Api(DEFAULT_API_URL).get_room(config['room_id'])
             if room.get('tag') != file_tag(state):
                 raise ValueError(tr('La sala no usa el estado del juego seleccionado.'))
     elif config.get('transport') != 'quic-local':

@@ -55,18 +55,17 @@ Al abrirlo también ejecuta PCSX2, que debe estar instalado mediante Flatpak
 Para construirlo: `python3 appimage/build_appimage.py`.
 Consulta [las instrucciones de AppImage](appimage/README.md) para distribuirlo y usarlo.
 
-## PvP por QUIC en PC
+## PvP por QUIC por Internet
 
-Ambos jugadores seleccionan **Casual → QUIC**. P1 crea la sala y P2 la selecciona
-en la lista. El registro muestra `connection: QUIC directo` cuando empieza a
-recibir datos del rival. La partida viaja por QUIC directo entre los jugadores
-sin VPN. El servidor UDP ayuda a negociar el enlace. Si los routers impiden
-una ruta directa, el intento termina con un error de conexión.
+Ambos jugadores seleccionan **QUIC**. P1 crea la sala y P2 la elige desde PC o
+Android. Tourney lista las salas y Jellymangel verifica por UDP la dirección
+pública de cada jugador. Esto permite registrar redes móviles aunque HTTPS
+y UDP salgan por IP públicas distintas. Las salas QUIC funcionan sin VPN ni
+Discord.
 
-Tourney sirve la lista de salas y gestiona su seguimiento y cierre. Al crear o
-entrar, cada cliente registra su dirección directamente con el coordinador de
-Netplay para que pueda validarla. Puedes cambiar la URL de Tourney mediante
-`UN5_QUIC_TOURNEY_URL`.
+El enlace intenta primero conectarse directamente. Si la red lo bloquea, el
+coordinador reenvía los datagramas cifrados. El registro indica
+`connection: QUIC directo` o `connection: QUIC por Jellymangel`.
 
 ## Partida de dos jugadores por ZeroTier
 

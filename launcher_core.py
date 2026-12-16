@@ -502,7 +502,7 @@ class Backend(DiscordMixin):
         role = args[0] if args else ""
         self.session_role = role
         direct = '--server' in args and args[args.index('--server')+1] == ''
-        if role in ("host", "guest") and not direct:
+        if role in ("host", "guest") and not direct and '--quic' not in args:
             room = args[args.index("--room") + 1] if "--room" in args[:-1] else ""
             threading.Thread(target=self._presence_loop, args=(self.proc, role, room), daemon=True).start()
         return self.last_cmd

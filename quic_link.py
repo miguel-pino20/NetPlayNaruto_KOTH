@@ -108,7 +108,7 @@ class QuicLink:
             self.last_probe[addr] = now
             self._send(b'P', addr, send)
 
-    def receive(self, data, addr, send):
+    def receive(self, data, addr, send, *, fallback=False):
         if self.closed or self.key is None:
             return
         signature, packet = data[:16], data[16:]
@@ -116,7 +116,12 @@ class QuicLink:
         if not packet or not hmac.compare_digest(signature, self._signature(direction, packet)):
             return
         if self.address is not None and addr != self.address:
-            return
+            switch = (fallback and not self.ready
+                      and ((self.host and packet[:1] == b'Q') or (not self.host and packet == b'P')))
+            if not switch:
+                return
+            self.connection = None
+            self.address = None
         now = time.monotonic()
         if packet == b'P':
             if self.host and self.local and self.connection is None:

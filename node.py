@@ -94,7 +94,7 @@ class Peer:
 class Node:
     def __init__(self, core, member, slot, bind_port, active, delay=3, tag='00' * 8, name='', host=None,
                  expect=None, loss=0.0, bind='0.0.0.0', first_capture=0, sock=None, relay=None, cands=None,
-                 punch_s=2.5, relay_only=False, epoch=0, roster_locked=False, generic=False, quic=None):
+                 punch_s=2.5, relay_only=False, epoch=0, roster_locked=False, generic=False, quic=None, quic_relay=False):
         """member: 1 for the host, 2.. for guests.  slot: this PC's input slot.  active: slots that have a player.
         host: (ip, port) of the host when this PC is a guest, None for the host.
         Online mode (rendezvous server): sock = the UDP socket the server already saw (same NAT mapping), relay =
@@ -121,6 +121,7 @@ class Node:
         self.sock = sock
         self.sock.setblocking(False)
         self.quic = quic
+        self.quic_relay = quic_relay
         self.relay = relay
         self.relay_only = relay_only
         self.relay_addr = tuple(relay[0]) if relay else None
@@ -227,8 +228,8 @@ class Node:
 
     # ---- helpers -------------------------------------------------------------------------------------------------
     def _sendto(self, datagram, addr):
-        if self.quic is not None and addr != self.relay_addr:
-            self.quic.send(datagram, addr, self._send_udp)
+        if self.quic is not None:
+            self.quic.send(datagram, addr, self._send_quic_udp)
         else:
             self._send_udp(datagram, addr)
 
@@ -252,7 +253,17 @@ class Node:
                     self._sendto(datagram, c)
 
     def _send_relay(self, datagram):
-        self._sendto(netlink.wrap(self.relay_token, datagram), self.relay_addr)
+        self._send_udp(netlink.wrap(self.relay_token, datagram), self.relay_addr)
+
+    def _send_quic_udp(self, datagram, addr):
+        if self.quic_relay and addr == self.relay_addr:
+            self._send_relay(datagram)
+        else:
+            self._send_udp(datagram, addr)
+
+    def _quic_relay_allowed(self):
+        return (self.quic_relay and self.quic.started_at is not None
+                and time.monotonic() - self.quic.started_at >= 3.0)
 
     def _tx(self, p, datagram):
         """Send to a peer. LAN / VPN (no relay): straight to its address, as before. Online: straight while packets keep
@@ -267,6 +278,8 @@ class Node:
                 self._sendto(datagram, self.quic.address)
             else:
                 self._send_direct(p, datagram)
+                if self._quic_relay_allowed():
+                    self._sendto(datagram, self.relay_addr)
             return
         if self.relay_only:
             self._send_relay(datagram)
@@ -289,10 +302,11 @@ class Node:
         t = time.perf_counter()
         if t - self.last_keep >= 3.0:
             self.last_keep = t
-            self._sendto(netlink.keepalive(self.relay_token), self.relay_addr)
+            self._send_udp(netlink.keepalive(self.relay_token), self.relay_addr)
 
-    @staticmethod
-    def _known_ip(peer, addr):
+    def _known_ip(self, peer, addr):
+        if self.quic_relay and addr == self.relay_addr == self.quic.address:
+            return True
         ips = {c[0] for c in peer.cands}
         if peer.addr:
             ips.add(peer.addr[0])
@@ -312,6 +326,8 @@ class Node:
 
     def path_summary(self):
         """'direct', 'relay' or 'connecting' (online mode): how the packets of the peers are travelling right now."""
+        if self.quic_relay and self.quic.ready and self.quic.address == self.relay_addr:
+            return 'relay'
         if self.relay is None and self.quic is None:
             return 'direct'
         now = time.perf_counter()
@@ -370,10 +386,14 @@ class Node:
             if self.quic is None:
                 yield data, addr
             elif addr == self.relay_addr and data.startswith(netlink.MAGIC + b'D'):
-                self.quic.receive_key(data[5:], self._send_relay)
+                payload = data[5:]
+                if self._quic_relay_allowed() or (self.quic_relay and self.quic.address == addr):
+                    yield from self.quic.receive(payload, addr, self._send_quic_udp, fallback=True)
+                elif not self.quic_relay:
+                    self.quic.receive_key(payload, self._send_relay)
             elif (self.quic.local and self.is_host and not self.peers
                   or any(self._known_ip(peer, addr) for peer in self.peers.values())):
-                for packet in self.quic.receive(data, addr, self._send_udp):
+                for packet in self.quic.receive(data, addr, self._send_quic_udp):
                     if self.quic.local and self.is_host and not self.peers:
                         self.add_expected_peer(2, 1, addr)
                     yield packet
@@ -731,8 +751,8 @@ class Node:
         self._keepalive()
         self._recv()
         if self.quic is not None:
-            self.quic.tick(self._send_udp)
-            if self.relay is not None:
+            self.quic.tick(self._send_quic_udp)
+            if self.relay is not None and not self.quic_relay:
                 self.quic.ask_key(self._send_relay)
         if self.score_challenge:
             self._request_score_round()
@@ -772,7 +792,8 @@ class Node:
         node = Node(core, self.member, self.slot, 0, self.active, delay=self.delay, tag=self.tag,
                     name=self.name, host=None if self.is_host else old_peers[0].addr,
                     first_capture=self.first_capture, sock=self.sock, relay=self.relay,
-                    relay_only=self.relay_only, epoch=nonce.hex(), roster_locked=True, quic=self.quic)
+                    relay_only=self.relay_only, epoch=nonce.hex(), roster_locked=True, quic=self.quic,
+                    quic_relay=self.quic_relay)
         node.desync_stop, node.sel_sync = self.desync_stop, self.sel_sync
         node.tick_barrier, node.watch_log = self.tick_barrier, self.watch_log
         for peer in old_peers:
