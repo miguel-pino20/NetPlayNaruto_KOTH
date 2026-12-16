@@ -312,7 +312,7 @@ class Node:
 
     def path_summary(self):
         """'direct', 'relay' or 'connecting' (online mode): how the packets of the peers are travelling right now."""
-        if self.relay is None:
+        if self.relay is None and self.quic is None:
             return 'direct'
         now = time.perf_counter()
         state = 'direct' if self.peers else 'connecting'
@@ -369,8 +369,12 @@ class Node:
                 break
             if self.quic is None:
                 yield data, addr
-            elif any(self._known_ip(peer, addr) for peer in self.peers.values()):
-                yield from self.quic.receive(data, addr, self._send_udp)
+            elif (self.quic.local and self.is_host and not self.peers
+                  or any(self._known_ip(peer, addr) for peer in self.peers.values())):
+                for packet in self.quic.receive(data, addr, self._send_udp):
+                    if self.quic.local and self.is_host and not self.peers:
+                        self.add_expected_peer(2, 1, addr)
+                    yield packet
 
     def _recv(self):
         for data, addr in self._incoming():

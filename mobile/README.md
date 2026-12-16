@@ -43,6 +43,14 @@ QUIC** y P2 selecciona esa sala. Android y PC pueden compartir salas QUIC.
 Si las redes impiden la conexión directa, el intento termina y puedes crear otra
 sala usando Netplay.
 
+### Prueba QUIC local sin Discord
+
+Conecta el PC y el celular a la misma red Wi-Fi. En el PC, selecciona **QUIC**
+y pulsa **Prueba QUIC local**. Confirma la IPv4 privada del PC y copia la
+invitación que aparece al arrancar. En Android, abre **P2**, selecciona **QUIC**,
+pega la invitación y pulsa **Prueba QUIC local**. Usa el mismo juego y estado
+compartido en ambos equipos. La invitación dura lo que dura la sala.
+
 **Instalación automática pendiente:** las propuestas 0.4.1/0.4.2 fueron rechazadas
 al probar ARMSX2 2.9.3. Descargar y exportar funciona, pero PINE no permite
 transferir un estado al almacenamiento privado del emulador. Cambiar la carpeta

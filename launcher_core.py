@@ -402,6 +402,10 @@ def make_args(cfg: dict, action: str, state_path=None):
 
     if direct:
         return args + zerotier_args(cfg, action)
+    if cfg.get('transport') == 'quic-local':
+        return args + ['--server', '', '--quic',
+                       '--bind-address', cfg['quic_local_ip'], '--port', HOST_PORT,
+                       '--no-announce', '--no-share-state']
     args += ["--server", SERVER_ADDR, "--api-url", SERVER_URL]
     if cfg.get('transport') == 'quic':
         args.append('--quic')

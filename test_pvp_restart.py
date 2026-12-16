@@ -30,7 +30,7 @@ class RestartTests(unittest.TestCase):
         core.selection_words.return_value = []
         return core
 
-    def connect(self, *, relay=False, legacy=False, quic=False):
+    def connect(self, *, relay=False, legacy=False, quic=False, quic_local=False):
         route = None
         self.relay = None
         if relay or quic:
@@ -40,12 +40,14 @@ class RestartTests(unittest.TestCase):
             self.relay.setblocking(False)
             route = (self.relay.getsockname(), b'testroom')
         host_link = guest_link = None
-        if quic:
+        if quic or quic_local:
             try:
                 from quic_link import QuicLink
             except ModuleNotFoundError as error:
                 self.skipTest(str(error))
-            host_link, guest_link = QuicLink(True, route[1]), QuicLink(False, route[1])
+            key = b'test invitation!' if quic_local else route[1]
+            host_link = QuicLink(True, key, local=quic_local)
+            guest_link = QuicLink(False, key, local=quic_local)
         self.host = node.Node(self.core(), 1, 0, 0, [0, 1], relay=route, relay_only=relay, generic=True,
                               quic=host_link)
         self.addCleanup(self.host.sock.close)
@@ -116,6 +118,12 @@ class RestartTests(unittest.TestCase):
         self.assertTrue(self.host.started and self.guest.started)
         self.assertEqual(self.host_restart.detail, 'restarted')
         self.assertEqual(self.guest_restart.detail, 'restarted')
+
+    def test_quic_local_accepts_guest_with_shared_invitation(self):
+        self.connect(quic_local=True)
+        self.assertIsNone(self.host.relay)
+        self.assertEqual(self.host.peers[2].addr[1], self.guest.sock.getsockname()[1])
+        self.assertEqual(self.host.path_summary(), 'direct')
 
     def test_quic_keeps_direct_route_after_restart(self):
         with patch.object(node.Node, '_send_relay', side_effect=AssertionError('QUIC forwarded game data')):

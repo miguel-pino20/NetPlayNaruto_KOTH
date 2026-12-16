@@ -850,8 +850,17 @@ def online_open(args, core, is_host, tag, nick):
 
 def cmd_play(args, is_host, prepare_restart=None):
     server_mode = bool(getattr(args, 'server', ''))
-    if getattr(args, 'quic', False) and (not server_mode or getattr(args, 'relay_only', False)):
-        print('failed: QUIC requiere una sala online y una ruta directa.')
+    local_key = getattr(args, 'quic_local_key', '')
+    if local_key:
+        try:
+            if server_mode or len(local_key) != 32 or len(bytes.fromhex(local_key)) != 16 or not args.quic:
+                raise ValueError
+            from quic_link import QuicLink
+        except (ValueError, ImportError):
+            print('failed: QUIC local requiere una invitación válida y aioquic.')
+            return 1
+    elif getattr(args, 'quic', False) and (not server_mode or getattr(args, 'relay_only', False)):
+        print('failed: QUIC requiere una sala online o una invitación local.')
         return 1
     if getattr(args, 'relay_only', False) and not server_mode:
         print('--relay-only necesita --server: no se iniciará una pelea por conexión directa.')
@@ -1097,13 +1106,19 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
     nick = node_mod.clean_nick(getattr(args, 'nick', '')) or ('Player1' if is_host else 'Player2')
     print(f'your nick: {nick}')
     poller = None
+    local_key = getattr(args, 'quic_local_key', '')
+    local_link = None
+    if local_key:
+        from quic_link import QuicLink
+        local_link = QuicLink(is_host, bytes.fromhex(local_key), local=True)
     if server_mode:
         node, poller = online_open(args, core, is_host, tag, nick)
         if node is None:
             return 1
     elif is_host:
         node = node_mod.Node(core, 1, 0, args.port, [0, 1], delay=args.delay, tag=tag, name=nick, first_capture=1,
-                             epoch=getattr(args, 'session_epoch', 0), bind=getattr(args, 'bind_address', '0.0.0.0'))
+                             epoch=getattr(args, 'session_epoch', 0), bind=getattr(args, 'bind_address', '0.0.0.0'),
+                             quic=local_link, roster_locked=local_link is not None)
         if getattr(args, 'expect_guest_ip', ''):
             node.add_expected_peer(2, 1, (args.expect_guest_ip, 0))
         print(f'host: waiting for the guest on UDP {args.port} (delay {args.delay} frames, state tag {tag}) ...')
@@ -1111,7 +1126,7 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
         ip, _, port = args.connect.rpartition(':')
         node = node_mod.Node(core, 2, 1, args.bind_port, [0, 1], delay=args.delay, tag=tag, name=nick,
                              host=(ip, int(port or 47400)), first_capture=1, epoch=getattr(args, 'session_epoch', 0),
-                             bind=getattr(args, 'bind_address', '0.0.0.0'))
+                             bind=getattr(args, 'bind_address', '0.0.0.0'), quic=local_link)
         if str(getattr(args, 'session_epoch', '0')) != '0':
             node.peers[1].strict = True
         print(f'guest: connecting to {args.connect} (delay {args.delay} frames, state tag {tag}) ...')
@@ -1311,11 +1326,11 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
             if fixture_results and fixture_results.confirmed_point is not None:
                 args.fixture_point = fixture_results.confirmed_point
                 return 0
-            if server_mode:
+            if server_mode or local_link is not None:
                 path = node.path_summary()                  # direct (hole punched) or relay (through the server)
                 if path != last_path:
                     mode = 'QUIC directo' if node.quic is not None and path == 'direct' else path
-                    print(f'connection: {mode}')
+                    print(f'connection: {mode}', flush=True)
                     last_path = path
             restarting = restart is not None and restart.previous is not None
             if watch_announce is not None and replay is not None:
@@ -1560,6 +1575,7 @@ def main(argv=None, *, prepare_fixture=None, prepare_restart=None, prepare_watch
                        help='HTTP(S) address of the server API (e.g. https://un5netplay.duckdns.org); '
                             'default: http://--server. UDP (relay) always uses --server')
         q.add_argument('--quic', action='store_true', help='use direct QUIC datagrams for this online PvP room')
+        q.add_argument('--quic-local-key', default=os.environ.get('UN5_QUIC_LOCAL_KEY', ''), help=argparse.SUPPRESS)
         q.add_argument('--relay-only', action='store_true', help='send game packets only through the principal relay')
         q.add_argument('--koth-relay', action='store_true', help=argparse.SUPPRESS)
         q.add_argument('--fixture-transport', choices=('direct-only', 'zerotier', 'relay'),

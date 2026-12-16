@@ -94,7 +94,7 @@ def session_arguments(config):
     from netlink import DEFAULT_SERVER, DEFAULT_API_URL
     state, symbols = paths(config['directory'], config['game'])
     transport = config.get('transport', 'direct')
-    if transport not in ('direct', 'server', 'quic'):
+    if transport not in ('direct', 'server', 'quic', 'quic-local'):
         raise ValueError(tr('Modo de conexión desconocido.'))
     role = config.get('role', 'host')
     if role not in ('host', 'guest', 'watch'):
@@ -109,6 +109,10 @@ def session_arguments(config):
             role, '--state', str(state), '--delay', '3', '--auto-delay',
             '--nick', config.get('nick', 'Player1')]
     args += ['--port', '47400'] if role == 'host' else ['--bind-port', '0']
+    if transport == 'quic-local':
+        from netlink import parse_quic_local_invite
+        address, key = parse_quic_local_invite(f"{config['host_ip']}@{config['quic_local_key']}")
+        return args + ['--server', '', '--quic', '--quic-local-key', key, '--connect', f'{address}:47400']
     if config.get('spectators') and not config.get('fixture') and (role == 'host' or transport != 'direct'):
         args += ['--pvp-spectators', config['game']]
         if transport != 'direct' and config.get('address'):
@@ -242,7 +246,7 @@ def run_host(config, report):
             room = api.get_room(config['room_id'])
             if room.get('tag') != file_tag(state):
                 raise ValueError(tr('La sala no usa el estado del juego seleccionado.'))
-    else:
+    elif config.get('transport') != 'quic-local':
         from appdata import load_session
         token, _ = load_session()
         if config.get('fixture') and not token:

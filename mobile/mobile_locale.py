@@ -252,6 +252,8 @@ TRANSLATIONS = {
         'Movable floating control',
         'Controle flutuante móvel',
     ),
+    'Invitación QUIC local': ('Local QUIC invitation', 'Convite QUIC local'),
+    'Prueba QUIC local': ('Local QUIC test', 'Teste QUIC local'),
     'Crear sala QUIC': ('Create QUIC room', 'Criar sala QUIC'),
     'Conexión QUIC directa': ('Direct QUIC connection', 'Conexão QUIC direta'),
     'Crear partida como jugador 1': (

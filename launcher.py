@@ -1596,6 +1596,8 @@ class Launcher(tk.Tk):
         self.zt_ip_button.pack(side="right")
         PillButton(self.zt_room_actions, text=tr("koth.refresh"), style="Small.TButton",
                    command=self._refresh_zerotier_rooms).pack(side="right", padx=(0, 6))
+        self.quic_local_button = PillButton(top, text=tr('rooms.quic_local'), style='Small.TButton',
+                                           command=self._start_quic_local)
         self.rooms_status = tk.Label(top, text="", bg=PANEL, fg=DIM, font=("Segoe UI", 9), anchor="e",
                                      justify="right")
         self.rooms_status.pack(side="right")
@@ -1747,6 +1749,10 @@ class Launcher(tk.Tk):
         rooms_hint = {'zerotier': 'rooms.zt_hint', 'quic': 'rooms.quic_hint'}.get(transport, 'rooms.join_hint')
         self.start_btn.configure(text=tr('koth.join' if mode == 'koth' else host_label))
         self.rooms_hint.configure(text=tr(rooms_hint))
+        if casual and transport == 'quic':
+            self.quic_local_button.pack(side='right', before=self.rooms_status, padx=(10, 0))
+        else:
+            self.quic_local_button.pack_forget()
         if direct:
             self.zt_room_actions.pack(side="right", before=self.rooms_status, padx=(10, 0))
         else:
@@ -2705,6 +2711,49 @@ class Launcher(tk.Tk):
         self.v["room_id"].set(room["id"] if room else "")
         transport = self.casual_transport.get()
         self._sync_for_match(lambda: self._launch(role, transport), sync=lambda: self.backend.sync_default(self.game))
+
+    def _start_quic_local(self):
+        if self.backend.running or self._koth_pending or self._after_sync or self._after_allow:
+            return
+        if not self._ensure_state_dir() or not self._pick_game():
+            return
+        from secrets import token_hex
+        from netlink import parse_quic_local_invite
+        from rooms import local_ipv4s
+
+        key = token_hex(16)
+        candidates = []
+        for address in local_ipv4s():
+            try:
+                candidates.append(parse_quic_local_invite(f'{address}@{key}')[0])
+            except ValueError:
+                continue
+        label = tr('rooms.quic_local')
+        address = simpledialog.askstring(label, tr('rooms.quic_local_ip'), parent=self,
+                                         initialvalue=candidates[0] if candidates else '')
+        if address is None:
+            return
+        try:
+            address, _ = parse_quic_local_invite(f'{address.strip()}@{key}')
+        except ValueError as error:
+            return messagebox.showerror(label, str(error), parent=self)
+        invitation = f'{address}@{key}'
+        cfg = dict(self.cfg(), transport='quic-local', quic_local_ip=address)
+
+        def launch():
+            try:
+                args = core.make_args(cfg, 'host', cfg['state_file'])
+            except ValueError as error:
+                self._set_status('READY', MUTED)
+                return messagebox.showerror(label, str(error), parent=self)
+            self._spawn(args, label, cfg=self.cfg(), session_env={'UN5_QUIC_LOCAL_KEY': key})
+            if not self.backend.running:
+                return
+            self.clipboard_clear()
+            self.clipboard_append(invitation)
+            messagebox.showinfo(label, tr('rooms.quic_local_invite', code=invitation), parent=self)
+
+        self._sync_for_match(launch, sync=lambda: self.backend.sync_default(self.game))
 
     def _sync_for_match(self, launch, *, sync=None):
         self._after_sync = launch

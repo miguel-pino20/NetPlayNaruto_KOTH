@@ -238,6 +238,13 @@ class MobileApp(App):
         self.server_box.add_widget(self.rooms_box)
         self.relay_join_button = self.button(self.server_box, 'Conectar como jugador 2', self.start_client)
         self.relay_join_button.disabled = True
+        self.quic_local_box = BoxLayout(orientation='vertical', spacing=dp(10), size_hint_y=None)
+        self.quic_local_box.bind(minimum_height=self.quic_local_box.setter('height'))
+        self.label_in(self.quic_local_box, 'Invitación QUIC local', 14, 30)
+        self.quic_invite = TextInput(multiline=False, size_hint_y=None, height=dp(48))
+        self.quic_local_box.add_widget(self.quic_invite)
+        self.button(self.quic_local_box, 'Prueba QUIC local',
+                    lambda: self.start_session('guest', quic_invite=self.quic_invite.text))
         self.client_transport.bind(text=self.on_transport_change)
         self.on_transport_change(self.client_transport, self.client_transport.text)
         self.button(self.server_box, 'Observar sala seleccionada', self.watch_selected_relay_room)
@@ -1812,7 +1819,7 @@ class MobileApp(App):
     def start_client(self):
         self.start_session('guest')
 
-    def start_session(self, role, room_ip=None, room_tag=None):
+    def start_session(self, role, room_ip=None, room_tag=None, *, quic_invite=None):
         if platform != 'android':
             self.say('El servicio host se inicia desde la APK Android.')
             return
@@ -1841,8 +1848,13 @@ class MobileApp(App):
                 address = validate_address(address)
             game = self.game.text if role == 'host' else self.client_game.text
             host_ip = resolve_zerotier_host(room_ip or self.host_ip.text, address) if role == 'guest' and transport == 'direct' else ''
-            room_id = self.selected_room_id if role == 'guest' and transport != 'direct' else ''
-            if role == 'guest' and transport != 'direct':
+            quic_key = ''
+            if quic_invite is not None:
+                from netlink import parse_quic_local_invite
+                host_ip, quic_key = parse_quic_local_invite(quic_invite)
+                transport = 'quic-local'
+            room_id = self.selected_room_id if role == 'guest' and transport in ('server', 'quic') else ''
+            if role == 'guest' and transport in ('server', 'quic'):
                 if not room_id:
                     raise ValueError(tr('Selecciona una sala de la lista.'))
                 if not self.account.session:
@@ -1853,6 +1865,7 @@ class MobileApp(App):
             return
         config = {'directory': self.user_data_dir, 'game': game, 'pine_slot': slot,
                   'address': address, 'transport': transport, 'role': role, 'host_ip': host_ip, 'room_id': room_id,
+                  'quic_local_key': quic_key,
                   'nick': (self.account.account or {}).get('nick') or (('Android P1' if role == 'host' else 'Android P2') if transport != 'direct' else ('Player1' if role == 'host' else 'Player2')),
                   'spectators': self.pvp_spectator_switch.active,
                   'overlay': self.overlay.active, 'announce_zerotier': role == 'host' and transport == 'direct' and bool(address),
@@ -2078,6 +2091,8 @@ class MobileApp(App):
             self.transport_container.add_widget(self.direct_box)
 
         else:
+            if self.transport_mode(spinner) == 'quic':
+                self.transport_container.add_widget(self.quic_local_box)
             self.transport_container.add_widget(self.server_box)
             if hasattr(self, 'status') and not self.busy:
                 self.refresh_rooms()

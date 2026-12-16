@@ -17,7 +17,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 class QuicLink:
     max_payload = 1100
 
-    def __init__(self, host, token):
+    def __init__(self, host, token, *, local=False):
+        self.local = local
         self.host = host
         self.key = hmac.digest(token, b'un5-pvp-quic/1', hashlib.sha256)
         self.config = QuicConfiguration(is_client=not host, alpn_protocols=['un5-pvp-quic/1'],
@@ -76,6 +77,8 @@ class QuicLink:
             return
         now = time.monotonic()
         if packet == b'P':
+            if self.host and self.local and self.connection is None:
+                self.send(b'', addr, send)
             if not self.host and self.connection is None:
                 self.address = addr
                 self.connection = QuicConnection(configuration=self.config)

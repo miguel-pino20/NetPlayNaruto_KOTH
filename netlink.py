@@ -13,6 +13,7 @@ import ssl
 import threading
 import time
 from urllib.parse import quote, urlencode
+from ipaddress import IPv4Address, IPv4Network
 
 MAGIC = b"UN5\xfe"
 DEFAULT_PORT = 47500
@@ -30,6 +31,22 @@ def quic_room_api(default_url, timeout=8.0):
     if tourney:
         return Api(tourney, timeout=timeout, prefix='/api/netplay/quic', coordinator=coordinator)
     return coordinator
+
+
+QUIC_LOCAL_NETWORKS = tuple(map(IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
+
+
+def parse_quic_local_invite(invite):
+    address, _, key = invite.strip().partition('@')
+    try:
+        ip = IPv4Address(address)
+        if not any(ip in network for network in QUIC_LOCAL_NETWORKS):
+            raise ValueError
+        if len(key) != 32 or len(bytes.fromhex(key)) != 16:
+            raise ValueError
+    except ValueError:
+        raise ValueError('Invitación QUIC local inválida.') from None
+    return str(ip), key.lower()
 
 
 def is_quic_room(room):
