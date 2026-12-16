@@ -762,8 +762,8 @@ def online_open(args, core, is_host, tag, nick):
     if quic:
         try:
             from quic_link import QuicLink
-        except ImportError:
-            print('failed: QUIC requiere aioquic en el entorno de UN5 Netplay.')
+        except ImportError as error:
+            print(f'failed: no se pudo cargar QUIC: {error}')
             return None, None
     try:
         api_url = getattr(args, 'relay_api_url', None) or getattr(args, 'api_url', '')
@@ -856,8 +856,11 @@ def cmd_play(args, is_host, prepare_restart=None):
             if server_mode or len(local_key) != 32 or len(bytes.fromhex(local_key)) != 16 or not args.quic:
                 raise ValueError
             from quic_link import QuicLink
-        except (ValueError, ImportError):
-            print('failed: QUIC local requiere una invitación válida y aioquic.')
+        except ImportError as error:
+            print(f'failed: no se pudo cargar QUIC: {error}')
+            return 1
+        except ValueError:
+            print('failed: QUIC local requiere una invitación válida.')
             return 1
     elif getattr(args, 'quic', False) and (not server_mode or getattr(args, 'relay_only', False)):
         print('failed: QUIC requiere una sala online o una invitación local.')

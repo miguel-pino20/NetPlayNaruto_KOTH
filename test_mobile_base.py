@@ -270,6 +270,15 @@ class MobileHostTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             paths('/private/mobile', 'don')
 
+    def test_quic_import_failure_is_reported_before_opening_pine(self):
+        from mobile.host import run_host
+        config = {'directory': '/private/mobile', 'game': 'un6', 'pine_slot': 28011,
+                  'stop_file': '/private/mobile/host.stop', 'transport': 'quic'}
+        with patch.dict('sys.modules', {'quic_link': None}), patch('mobile.host.wait_for_match') as prepare:
+            with self.assertRaisesRegex(RuntimeError, 'No se pudo cargar QUIC en Android: .*quic_link'):
+                run_host(config, lambda *_: None)
+            prepare.assert_not_called()
+
     def test_host_does_not_open_socket_without_shared_files(self):
         import tempfile
         from mobile.host import run_host

@@ -219,6 +219,11 @@ def run_host(config, report):
     """Runs in its own Android service process; never in the Kivy activity."""
     import netplay
     argv = session_arguments(config)
+    if config.get('transport') in ('quic', 'quic-local'):
+        try:
+            import quic_link  # Check native dependencies before touching the emulator.
+        except ImportError as error:
+            raise RuntimeError(f'No se pudo cargar QUIC en Android: {error}') from error
     state, symbols = paths(config['directory'], config['game'])
     if not state.is_file() or not symbols.is_file():
         raise ValueError(tr('Prepara primero los archivos compartidos.'))
