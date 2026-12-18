@@ -130,7 +130,7 @@ def session_arguments(config):
             args += ['--no-announce']
     if transport != 'direct':
         args += ['--server', DEFAULT_SERVER, '--api-url', DEFAULT_API_URL]
-        args.append({'p2p': '--p2p-only', 'server': '--relay-only'}[transport])
+        args.append({'p2p': '--p2p-auto', 'server': '--relay-only'}[transport])
         if role == 'host':
             return args + ['--room-file', str(Path(config['directory']) / 'host-room.json')]
         room = str(config.get('room_id', '')).strip()

@@ -91,12 +91,12 @@ class Peer:
         self.t0 = time.perf_counter()        # when we started trying to reach this peer
 
 
-# KOTH uses the principal room for rendezvous and keeps its relay available.
-# A nonce round trip is required before using a direct route for game traffic.
+# Public P2P and KOTH use the principal room for rendezvous and keeps its relay available.
+# Confirm a round trip using probes or the timestamp echoed by a direct-only PvP client.
 ROUTE_PACKET = struct.Struct('<4sI12s')
 
 
-class HillRoute:
+class AutoRoute:
     def __init__(self, peer, local_zt):
         self.direct = [peer.addr]
         self.zt = []
@@ -109,19 +109,56 @@ class HillRoute:
         if peer.addr not in peer.cands:
             peer.cands.append(peer.addr)
         self.target = None
+        self.direct_received = 0
+        self.hello_times = {}
+        self.next_direct_hello = 0
+        self.compatible = False
+        self.probes_sent = self.probes_received = self.replies = 0
+        self.relay_sent = self.relay_received = 0
         self.pending = {}
-        self.next_probe = 0
+        self.next_probe = self.next_reflexive = 0
         self.last_reply = 0
         self.relay_at = peer.t0 + 5
+
+    def offer_hello(self, node, peer, packet, stamp):
+        # Older P2P peers only understand wire.HELLO. Reply to a validated
+        # direct greeting at its observed source port, even after relay timeout.
+        if self.target or not peer.direct_rx or peer.relay_rx:
+            return False
+        now = time.perf_counter()
+        # Leave distinct HELLO timestamps for relay attempts, so a relay
+        # echo cannot be mistaken for a successful direct round trip.
+        if now - peer.direct_rx >= 2 or (now >= self.relay_at and now < self.next_direct_hello):
+            return False
+        self.next_direct_hello = now + .25
+        self.hello_times = {t: info for t, info in self.hello_times.items() if now - info[1] < 2}
+        if node._sendto(packet, peer.addr):
+            self.hello_times[stamp] = (peer.addr, now)
+        return True
+
+    def direct_packet(self, message, addr, now):
+        self.direct_received += 1
+        if message['kind'] not in (wire.HELLO, wire.DATA):
+            return
+        if self.compatible and addr == self.target:
+            self.last_reply = now
+        elif not self.target:
+            reply = self.hello_times.pop(message['echo'], None)
+            if reply and reply[0] == addr and now - reply[1] < 2:
+                self.target = addr
+                self.last_reply = now
+                self.compatible = True
+                self.hello_times.clear()
 
     def tick(self, node, peer):
         now = time.perf_counter()
         if self.target and now - self.last_reply >= 2:
             self.pending.clear()
+            self.compatible = False
             self.target = None
             self.relay_at = now
             self.next_probe = now
-        if now < self.next_probe:
+        if self.compatible or now < self.next_probe:
             return
         self.next_probe = now + (.5 if self.target else 1 if now >= self.relay_at else .2)
         self.pending = {key: item for key, item in self.pending.items() if now - item[1] < 2}
@@ -130,24 +167,42 @@ class HillRoute:
         else:
             addresses = self.direct + (self.zt if now - peer.t0 >= 3 else [])
         for addr in addresses:
-            nonce = os.urandom(12)
+            self.probe(node, addr, now)
+
+    def probe(self, node, addr, now):
+        nonce = os.urandom(12)
+        if node._sendto(ROUTE_PACKET.pack(b'KHP1', node.session, nonce), addr):
             self.pending[nonce] = (addr[0], now)
-            node._sendto(ROUTE_PACKET.pack(b'KHP1', node.session, nonce), addr)
+            self.probes_sent += 1
 
     def receive(self, node, peer, data, addr):
-        if len(data) != ROUTE_PACKET.size or not node._known_ip(peer, addr):
+        if len(data) != ROUTE_PACKET.size:
+            return
+        if not node._known_ip(peer, addr):
+            node.startup_unexpected_ip = True
             return
         kind, session, nonce = ROUTE_PACKET.unpack(data)
         if session != node.session:
+            node.startup_mismatched_session = True
             return
         if kind == b'KHP1':
+            self.probes_received += 1
             node._sendto(ROUTE_PACKET.pack(b'KHA1', session, nonce), addr)
+            # A NAT may send from a different port than the one seen by the room.
+            # Confirm that endpoint with our own challenge before using it.
+            now = time.perf_counter()
+            if (not self.target and addr not in self.direct and addr not in self.zt
+                    and now >= self.next_reflexive):
+                self.next_reflexive = now + .2
+                self.probe(node, addr, now)
             return
         sent = self.pending.pop(nonce, None)
         now = time.perf_counter()
         if not sent or sent[0] != addr[0] or now - sent[1] >= 2:
             return
+        self.replies += 1
         if self.target is None or addr == self.target:
+            self.compatible = False
             self.target = peer.addr = addr
             self.last_reply = now
 
@@ -160,7 +215,7 @@ class HillRoute:
 class Node:
     def __init__(self, core, member, slot, bind_port, active, delay=3, tag='00' * 8, name='', host=None,
                  expect=None, loss=0.0, bind='0.0.0.0', first_capture=0, sock=None, relay=None, cands=None,
-                 punch_s=2.5, relay_only=False, p2p_only=False, epoch=0, roster_locked=False, generic=False, koth_auto=None):
+                 punch_s=2.5, relay_only=False, p2p_only=False, epoch=0, roster_locked=False, generic=False, koth_auto=None, p2p_auto=False):
         """member: 1 for the host, 2.. for guests.  slot: this PC's input slot.  active: slots that have a player.
         host: (ip, port) of the host when this PC is a guest, None for the host.
         Online mode (rendezvous server): sock = the UDP socket the server already saw (same NAT mapping), relay =
@@ -187,6 +242,7 @@ class Node:
         self.sock = sock
         self.sock.setblocking(False)
         self.relay = relay
+        self.p2p_auto = p2p_auto
         self.koth_auto = koth_auto
         self.route = None
         self.relay_only = relay_only
@@ -199,8 +255,8 @@ class Node:
         if not self.is_host:
             self.peers[1].cands = [tuple(c) for c in (cands or [])]
             self.peers[1].strict = relay is not None
-            if koth_auto:
-                self.route = HillRoute(self.peers[1], koth_auto)
+            if koth_auto or p2p_auto:
+                self.route = AutoRoute(self.peers[1], koth_auto)
         self.expect = (len(self.active) - 1) if expect is None and self.is_host else (1 if expect is None else expect)
         self.first_capture = first_capture
         self._init_input_frames(delay)
@@ -298,13 +354,14 @@ class Node:
     # ---- helpers -------------------------------------------------------------------------------------------------
     def _sendto(self, datagram, addr):
         if self.loss and random.random() < self.loss:
-            return
+            return False
         try:
             self.sock.sendto(datagram, addr)
+            return True
         except OSError:
             # Windows: an earlier datagram to a port nobody listens on (yet / any more) can make a later send fail with
             # WinError 10054 or "network unreachable". UDP is retransmitted by the protocol, so just drop this one.
-            pass
+            return False
 
     # ---- online transport: direct first, relay as the fallback ---------------------------------------------------
     def _send_direct(self, p, datagram):
@@ -324,7 +381,8 @@ class Node:
                     self._sendto(datagram, c)
 
     def _send_relay(self, datagram):
-        self._sendto(netlink.wrap(self.relay_token, datagram), self.relay_addr)
+        if self._sendto(netlink.wrap(self.relay_token, datagram), self.relay_addr) and self.route:
+            self.route.relay_sent += 1
 
     def _tx(self, p, datagram):
         """Send to a peer. LAN / VPN (no relay): straight to its address, as before. Online: straight while packets keep
@@ -383,9 +441,34 @@ class Node:
         p.cands = [tuple(c) for c in cands]
         p.strict = True
         p.t0 = time.perf_counter()
-        if self.koth_auto:
-            self.route = HillRoute(p, self.koth_auto)
+        if self.koth_auto or self.p2p_auto:
+            self.route = AutoRoute(p, self.koth_auto)
         return p
+
+    def startup_report(self):
+        if not self.peers:
+            return 'Esperando que el servidor anuncie a P2.'
+        peer = next(iter(self.peers.values()))
+        route = self.route
+        if self.startup_mismatched_session:
+            stage = 'Sesión distinta. Revisen el estado y la versión.'
+        elif self.startup_unexpected_ip:
+            stage = 'Paquetes descartados por IP inesperada.'
+        elif route.relay_sent and not route.relay_received and not route.target:
+            stage = 'Probando relay sin respuesta. Comprueben las versiones de ambos launchers'
+        elif route.direct_received and not route.target and not route.relay_received:
+            stage = 'Saludo directo recibido. Esperando eco del rival'
+        elif peer.hello:
+            stage = ('Midiendo el retardo' if self.calibrate_delay and self.delay_chosen is None
+                     else 'Esperando confirmación del juego')
+        elif route.target:
+            stage = 'UDP confirmado. Esperando saludo del rival'
+        elif route.probes_received:
+            stage = 'Llegan sondas sin confirmar ida y vuelta'
+        else:
+            stage = 'Esperando respuesta UDP'
+        return (f'{stage} · sondas enviadas {route.probes_sent}, recibidas {route.probes_received}, '
+                f'respuestas {route.replies} · paquetes directos recibidos {route.direct_received} · relay enviado {route.relay_sent}, recibido {route.relay_received}')
 
     def path_summary(self):
         """'direct', 'relay' or 'connecting' (online mode): how the packets of the peers are travelling right now."""
@@ -505,12 +588,16 @@ class Node:
             now_t = time.perf_counter()
             if via_relay:
                 peer.relay_rx = now_t
+                if self.route:
+                    self.route.relay_received += 1
             elif peer.strict and not self._known_ip(peer, addr):
                 continue                                     # online: not from the player we expect
             else:
                 # Keep the advertised endpoint even when the LAN route wins.
                 if self.p2p_only and not peer.direct_rx and peer.addr and peer.addr[1] and peer.addr not in peer.cands:
                     peer.cands.append(peer.addr)
+                if self.p2p_auto:
+                    self.route.direct_packet(m, addr, now_t)
                 peer.addr, peer.direct_rx = addr, now_t      # follows the peer if its NAT port changed
             self._clock(peer, m)
             if m['kind'] == wire.DATA:
@@ -764,6 +851,8 @@ class Node:
                              name=self.name, slot=self.slot, auto_delay=self._hello_choice(now), echo=p.last_t,
                              hold=(now - p.last_rx) & 0xFFFFFFFF if p.last_t else 0)
             p.seq += 1
+            if self.p2p_auto and self.route.offer_hello(self, p, pkt, now):
+                continue
             self._tx(p, pkt)
 
     def _send_data(self):
@@ -844,7 +933,8 @@ class Node:
         node = Node(core, self.member, self.slot, 0, self.active, delay=self.delay, tag=self.tag,
                     name=self.name, host=None if self.is_host else old_peers[0].addr,
                     first_capture=self.first_capture, sock=self.sock, relay=self.relay,
-                    relay_only=self.relay_only, p2p_only=self.p2p_only, koth_auto=self.koth_auto, epoch=nonce.hex(), roster_locked=True)
+                    relay_only=self.relay_only, p2p_only=self.p2p_only, koth_auto=self.koth_auto, p2p_auto=self.p2p_auto,
+                    epoch=nonce.hex(), roster_locked=True)
         node.desync_stop, node.sel_sync = self.desync_stop, self.sel_sync
         node.tick_barrier, node.watch_log = self.tick_barrier, self.watch_log
         for peer in old_peers:
@@ -855,6 +945,7 @@ class Node:
             from copy import copy
             node.route = copy(self.route)
             node.route.pending = {}
+            node.route.hello_times = {}
         return node
 
     def close(self, reason=wire.BYE_DONE):

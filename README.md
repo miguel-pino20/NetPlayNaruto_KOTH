@@ -46,14 +46,16 @@ actualizada. En PC, abre **Gestión de NAT** junto a las salas. En Android,
 abre **Ajustes → Gestión de NAT**. Pulsa **Comprobar NAT** antes de jugar y
 repite la prueba si cambias entre Wi-Fi y datos móviles.
 
-En PC y Android, si pasa un segundo sin recibir paquetes del rival, P2P
-vuelve a probar las direcciones conocidas hasta dos veces por segundo.
-Cuando recibe una respuesta válida, vuelve a usar una sola ruta. Esto
-requiere una ruta disponible y no activa el relay.
+En salas públicas, P1 y P2 comprueban simultáneamente el enlace directo.
+Si en 5 segundos desde que conocen al rival no reciben respuesta de ida
+y vuelta, usan Netplay por relay y siguen buscando una ruta directa.
+Si la ruta activa pierde las respuestas durante 2 segundos, se reintenta
+por relay. La Prueba P2P privada, IPv6 y la opción de consola `--p2p-only`
+siguen siendo exclusivamente directas.
 
 El diagnóstico compara el puerto y la IPv4 que observan los dos servidores
-UDP de UN5 usando el mismo socket local (47400). El invitado utiliza un puerto
-automático en la partida. La consulta UPnP solo busca un router y no cambia
+UDP de UN5 usando el mismo socket local (47400). Ambos intentan usar UDP 47400 en la
+partida pública y eligen un puerto automático si no está disponible. La consulta UPnP solo busca un router y no cambia
 sus ajustes. Una IP local en el rango compartido indica posible CGNAT.
 La prueba no permite descartarlo ni determina el filtrado de entrada.
 
@@ -64,24 +66,24 @@ El prefijo de sala reserva seis caracteres, por lo que el nombre anunciado
 puede abreviarse a nueve. La cuenta de Discord conserva su nombre.
 
 El servidor sigue coordinando la sala y recibe mensajes de mantenimiento.
-Los dos jugadores intercambian los paquetes de combate directamente y
-negocian el retardo. Si la conexión inicial no se completa en 25 segundos
-desde que se conoce al rival, el intento termina sin pasar al relay. Prueba
-otra red o selecciona **Netplay** en ambos dispositivos. KOTH y torneos
-conservan sus transportes habituales.
+Registros muestra el puerto local y la estimación NAT de cada equipo en su
+propio launcher. Durante la espera muestra sondas enviadas, recibidas,
+respuestas de ida y vuelta y tráfico del relay. Si en 25 segundos desde que
+se conoce al rival no empieza la partida, se muestra la etapa alcanzada.
+Si solo P1 espera que el servidor anuncie a P2, revisa el registro de P2.
 
-### Reserva temporal de UDP para P1 en PC
+### Reserva temporal de UDP para P1 y P2 en PC
 
 En **Gestión de NAT**, marca **Reservar UDP 47400 por NAT-PMP** y cierra
 el diálogo. La opción está desactivada por defecto y se consume al iniciar
-la siguiente sesión como anfitrión en **P2P** o **Prueba P2P**. No requiere
+la siguiente sesión pública **P2P** o al crear una **Prueba P2P**. No requiere
 cambios en Android P2. La comprobación de NAT por sí sola nunca abre puertos.
 
-P1 solicita al router una reserva de UDP 47400 durante 60 segundos, la
+Si obtuvo el puerto 47400, el launcher solicita al router una reserva de UDP 47400 durante 60 segundos, la
 renueva a mitad del plazo durante la sesión y solicita su eliminación al
 salir. Si el proceso se interrumpe, la reserva temporal caduca. El registro
 informa si el router confirma o rechaza la solicitud. Ante un rechazo se
-sigue intentando el enlace directo sin relay. Una reserva local no garantiza
+sigue intentando el enlace sin reserva. Una reserva local no garantiza
 el paso por otras NAT del proveedor.
 
 ### IPv6 directo por invitación

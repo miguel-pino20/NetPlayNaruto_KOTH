@@ -694,6 +694,10 @@ def cmd_solo(args):
 # ---- online mode: rooms, state and symbols.json through the UN5 server (relay_server.py), UDP hole punching ---------
 # --server HOST[:PORT] on the host publishes a room; --server HOST[:PORT] --room ID on the guest joins it. No port
 # forwarding and no VPN: both PCs punch through their NATs, and when that fails the server relays the UDP packets.
+def public_p2p(args):
+    return getattr(args, 'p2p_only', False) or getattr(args, 'p2p_auto', False)
+
+
 def online_guest_fetch(args):
     """Guest, online: read the room, take its input delay and download the host's match state and symbols.json from the
     server when they differ from yours (--fetch-state)."""
@@ -703,7 +707,7 @@ def online_guest_fetch(args):
     except netlink.ServerError as error:
         print(f'failed: {error}')
         return False
-    if netlink.is_p2p_room(room) != getattr(args, 'p2p_only', False):
+    if netlink.is_p2p_room(room) != public_p2p(args):
         print('failed: selecciona el mismo modo P2P o Netplay que el anfitrión.')
         return False
     if room['status'] != 'waiting':
@@ -756,7 +760,8 @@ def online_open(args, core, is_host, tag, nick):
     Returns (node, poller) or (None, None) after printing why."""
     from discord_auth import AccountError, api_call
     api = room = sock = None
-    p2p = getattr(args, 'p2p_only', False)
+    p2p = public_p2p(args)
+    automatic = getattr(args, 'p2p_auto', False)
     try:
         api_url = getattr(args, 'relay_api_url', None) or getattr(args, 'api_url', '')
         api = netlink.Api(api_url or args.server)
@@ -765,9 +770,16 @@ def online_open(args, core, is_host, tag, nick):
         if not is_host and (session_token or getattr(args, 'koth_relay', False)):
             api_call(api_url, 'POST', f'/rooms/{args.room}/allow', {}, token=session_token)
         server_addr = netlink.resolve(args.server)
-        sock = getattr(args, 'mapped_socket', None) or netlink.open_socket(args.port if is_host else args.bind_port)
+        port = args.port if is_host else args.bind_port
+        opener = netlink.p2p_socket if automatic else netlink.open_socket
+        sock = getattr(args, 'mapped_socket', None) or opener(port)
         pub = netlink.whoami(sock, server_addr)
         local_port = sock.getsockname()[1]
+        if p2p:
+            import nat_check
+            mapping = nat_check.mapping_code(sock, pub)
+            label = {'S': 'estable', 'V': 'variable', 'U': 'sin confirmar'}[mapping]
+            print(f"P2P: {'P1' if is_host else 'P2'} · UDP local {local_port} · NAT {label}", flush=True)
         lan = [] if getattr(args, 'relay_only', False) else netlink.lan_candidates(local_port)
         auto = getattr(args, 'koth_auto', None) if getattr(args, 'koth_relay', False) else None
         if auto and auto != '0.0.0.0':
@@ -790,8 +802,7 @@ def online_open(args, core, is_host, tag, nick):
             sym_tag = symbols_tag(args.symbols)
             room_nick = nick
             if p2p:
-                import nat_check
-                room_nick = nat_check.room_nick(sock, pub, nick)
+                room_nick = nat_check.room_nick(sock, pub, nick, mapping)
             elif room_nick.startswith(netlink.P2P_ROOM_PREFIX):
                 room_nick = room_nick.lower()
             room = api.create_room(room_nick, args.delay, tag, sym_tag, pub, lan)
@@ -814,7 +825,8 @@ def online_open(args, core, is_host, tag, nick):
             poller.koth_auto = auto
             relay = (server_addr, bytes.fromhex(room['token']))
             node = node_mod.Node(core, 1, 0, 0, [0, 1], delay=args.delay, tag=tag, name=nick, first_capture=1,
-                                 sock=sock, relay=relay, koth_auto=auto, p2p_only=p2p, relay_only=getattr(args, 'relay_only', False),
+                                 sock=sock, relay=relay, koth_auto=auto, p2p_auto=automatic,
+                                 p2p_only=p2p and not automatic, relay_only=getattr(args, 'relay_only', False),
                                  epoch=getattr(args, 'session_epoch', 0))
             print(f"host: room {room['id']} is open on the server (delay {args.delay} frames, state tag {tag}). "
                   f"Waiting for the guest ...")
@@ -831,7 +843,7 @@ def online_open(args, core, is_host, tag, nick):
         relay = (server_addr, bytes.fromhex(room['token']))
         node = node_mod.Node(core, 2, 1, 0, [0, 1], delay=room['delay'], tag=tag, name=nick, host=host_addr,
                              first_capture=1, sock=sock, relay=relay, cands=cands, koth_auto=auto,
-                             p2p_only=p2p, relay_only=getattr(args, 'relay_only', False), epoch=getattr(args, 'session_epoch', 0))
+                             p2p_auto=automatic, p2p_only=p2p and not automatic, relay_only=getattr(args, 'relay_only', False), epoch=getattr(args, 'session_epoch', 0))
         print(f"guest: joined room {args.room} ({room['host']['nick']}), connecting (delay {room['delay']} frames, "
               f"state tag {tag}) ...")
         return node, None
@@ -850,17 +862,17 @@ def online_open(args, core, is_host, tag, nick):
 def cmd_play(args, is_host, prepare_restart=None):
     server_mode = bool(getattr(args, 'server', ''))
     if getattr(args, 'koth_auto', None) and (not server_mode or not args.koth_relay
-                                            or args.relay_only or args.p2p_only):
+                                            or args.relay_only or public_p2p(args)):
         print('failed: el modo automático de KOTH necesita una sala de Netplay sin transporte forzado.')
         return 1
-    if getattr(args, 'p2p_only', False) and (not server_mode or args.relay_only):
+    if public_p2p(args) and (not server_mode or args.relay_only):
         print('failed: P2P requiere una sala online sin relay.')
         return 1
     if getattr(args, 'relay_only', False) and not server_mode:
         print('--relay-only necesita --server: no se iniciará una pelea por conexión directa.')
         return 1
     args.auto_delay = getattr(args, 'auto_delay', False) or args.delay <= 0
-    if args.delay <= 0 and (not server_mode or getattr(args, "p2p_only", False)):
+    if args.delay <= 0 and (not server_mode or public_p2p(args)):
         args.delay = LAN_DELAY                         # LAN / VPN: nothing to measure before connecting
     fixture = getattr(args, 'tournament_fixture', None)
     if fixture and (server_mode or (getattr(args, 'bind_address', '0.0.0.0') == '0.0.0.0'
@@ -903,15 +915,20 @@ def cmd_play(args, is_host, prepare_restart=None):
         if not fetch_host_symbols(args):               # the state carries the host's build: use the host's symbols.json
             return 1
     if getattr(args, 'nat_pmp', False):
-        if not is_host or args.port != 47400 or not (private or args.p2p_only):
-            print('failed: NAT-PMP requiere P1 en P2P por UDP 47400.')
+        port = args.port if is_host else args.bind_port
+        if port not in (0, 47400) or not (public_p2p(args) or (private and is_host)):
+            print('failed: NAT-PMP requiere P2P por UDP 47400.')
             return 1
         import nat_pmp
         try:
-            sock = netlink.open_socket(args.port)
+            sock = netlink.p2p_socket(port) if args.p2p_auto else netlink.open_socket(47400)
         except OSError as error:
             print(f'failed: UDP 47400 no disponible ({error}).')
             return 1
+        if args.p2p_auto and sock.getsockname()[1] != 47400:
+            with sock:
+                args.mapped_socket = sock
+                return start_emulator_session(args, is_host, server_mode, prepare_restart)
         with sock, nat_pmp.temporary_mapping():
             args.mapped_socket = sock
             return start_emulator_session(args, is_host, server_mode, prepare_restart)
@@ -1371,10 +1388,12 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                     seen = soft_seen = shift_seen = tick_seen = watch_seen = sel_seen = force_seen = 0
                     last, last_frame = time.time(), 0
                     continue
-            if (node.p2p_only and not node.started and node.peers
+            if ((node.p2p_only or node.p2p_auto) and not node.started and node.peers
                     and time.perf_counter() - min(p.t0 for p in node.peers.values()) >= 25):
                 if ipv6:
                     print('failed: sin enlace IPv6 en 25 s. Comprueba la invitación, la red y UDP 47400 en P1.', flush=True)
+                elif node.p2p_auto:
+                    print('failed: P2P · 25 s sin iniciar. ' + node.startup_report(), flush=True)
                 else:
                     print('failed: no se completó el enlace P2P en 25 s. Comprueba la NAT de ambos equipos o elige Netplay.', flush=True)
                 return 1
@@ -1388,9 +1407,11 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                 return 0
             if server_mode or private or ipv6:
                 path = node.path_summary()                  # direct (hole punched) or relay (through the server)
+                if node.p2p_auto and path == 'relay' and not node.route.relay_received:
+                    path = 'connecting'
                 if path != last_path:
                     mode = path
-                    if getattr(args, 'koth_auto', None):
+                    if getattr(args, 'koth_auto', None) or node.p2p_auto:
                         mode = {'direct': 'P2P directo', 'zerotier': 'ZeroTier', 'relay': 'Netplay (relay)'}.get(path, path)
                     if node.p2p_only and path == 'direct':
                         mode = 'IPv6 directo' if ipv6 else 'P2P directo'
@@ -1505,6 +1526,8 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                     if h['abort']:
                         print('the game gave up waiting for inputs (stall timeout).')
                         return 2
+                elif node.p2p_auto:
+                    print('P2P: ' + node.startup_report(), flush=True)
                 else:
                     print('waiting for the other PC ...')
                 last = now
@@ -1640,7 +1663,9 @@ def main(argv=None, *, prepare_fixture=None, prepare_restart=None, prepare_watch
                             'default: http://--server. UDP (relay) always uses --server')
         q.add_argument('--ipv6', action='store_true', help='private IPv6 UDP invitation')
         q.add_argument('--private-test', help='private two-player UDP test code')
-        q.add_argument('--p2p-only', action='store_true', help='direct UDP only, without relay fallback')
+        p2p_modes = q.add_mutually_exclusive_group()
+        p2p_modes.add_argument('--p2p-auto', action='store_true', help='public P2P room with relay fallback')
+        p2p_modes.add_argument('--p2p-only', action='store_true', help='direct UDP only, without relay fallback')
         q.add_argument('--relay-only', action='store_true', help='send game packets only through the principal relay')
         q.add_argument('--koth-auto', metavar='ZT_IP', help=argparse.SUPPRESS)
         q.add_argument('--koth-relay', action='store_true', help=argparse.SUPPRESS)
@@ -1655,8 +1680,8 @@ def main(argv=None, *, prepare_fixture=None, prepare_restart=None, prepare_watch
         if name != 'watch':
             q.add_argument('--pvp-spectators', choices=('un5', 'un6'), help='enable PvP spectators')
             q.add_argument('--pvp-spectator-address', default='', help='configured ZeroTier IPv4 for PvP viewers')
+            q.add_argument('--nat-pmp', action='store_true', help='temporary UDP 47400 mapping for P2P')
         if name == 'host':
-            q.add_argument('--nat-pmp', action='store_true', help='temporary UDP 47400 mapping for a direct P2P host')
             q.add_argument('--expect-guest-ip', default='', help=argparse.SUPPRESS)
             q.add_argument('--room-file', default=None, help=argparse.SUPPRESS)
             q.add_argument('--no-share-state', action='store_true',

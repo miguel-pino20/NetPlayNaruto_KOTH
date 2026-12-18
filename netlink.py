@@ -5,6 +5,7 @@ Stdlib only. Used by netplay.py (host / guest --server) and by the launcher (roo
 from __future__ import annotations
 from ipaddress import IPv4Address, IPv4Network
 
+import errno
 import hashlib
 import http.client
 import json
@@ -118,9 +119,24 @@ def resolve(text):
 
 
 # ---- UDP socket, public address, relay wrapper ---------------------------------------------------------------------
+def p2p_socket(port=0):
+    """Prefer the port checked by the NAT diagnostic on both sides of a public match."""
+    try:
+        return open_socket(port or 47400)
+    except OSError as exc:
+        if port not in (0, 47400) or exc.errno not in (errno.EADDRINUSE, errno.EACCES, 10048, 10013):
+            raise
+        print('P2P: UDP 47400 no disponible. Se usará un puerto automático.', flush=True)
+        return open_socket(0)
+
+
 def open_socket(bind_port=0, bind="0.0.0.0"):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind((bind, bind_port))
+    try:
+        s.bind((bind, bind_port))
+    except OSError:
+        s.close()
+        raise
     if os.name == "nt":
         try:
             s.ioctl(socket.SIO_UDP_CONNRESET, False)    # no spurious WinError 10054 on recvfrom

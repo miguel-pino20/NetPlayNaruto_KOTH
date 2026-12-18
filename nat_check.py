@@ -92,10 +92,14 @@ def observe(sock, server, *, proof=False, tries=2):
         return None
 
 
-def room_nick(sock, primary, nick):
-    """Publish only the mapping estimate in the room name."""
+def mapping_code(sock, primary):
     secondary = observe(sock, netlink.NAT_PROBE_SERVER, proof=True, tries=1)
-    code = 'U' if not secondary else 'S' if primary == secondary else 'V'
+    return 'U' if not secondary else 'S' if primary == secondary else 'V'
+
+
+def room_nick(sock, primary, nick, code=None):
+    """Publish only the mapping estimate in the room name."""
+    code = code or mapping_code(sock, primary)
     return f'{netlink.P2P_ROOM_PREFIX}{code}-{nick[:9]}'
 
 

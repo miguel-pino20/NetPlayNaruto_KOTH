@@ -55,7 +55,8 @@ class P2PTests(unittest.TestCase):
                     netplay.main(command)
                 args, host = play.call_args.args
                 self.assertEqual(host, role == 'host')
-                self.assertTrue(args.p2p_only and args.server)
+                self.assertTrue(args.p2p_auto and args.server)
+                self.assertFalse(args.p2p_only)
                 self.assertFalse(args.relay_only)
 
     def test_private_session_without_public_room(self):
@@ -147,3 +148,115 @@ class P2PTests(unittest.TestCase):
         self.assertEqual(peer.addr, public.getsockname())
         host._tx(peer, b'recovered')
         self.assertEqual(public.recv(100), b'recovered')
+
+    def test_auto_prefers_diagnostic_port_and_retries_busy(self):
+        import errno
+        from unittest.mock import call
+        for requested in (0, 47400):
+            with patch('netlink.open_socket', side_effect=[OSError(errno.EADDRINUSE, 'busy'), 'socket']) as bind:
+                self.assertEqual(netlink.p2p_socket(requested), 'socket')
+                self.assertEqual(bind.call_args_list, [call(47400), call(0)])
+        with patch('netlink.open_socket', side_effect=OSError(errno.EMFILE, 'files')) as bind:
+            with self.assertRaises(OSError):
+                netlink.p2p_socket()
+            bind.assert_called_once_with(47400)
+
+    def test_auto_guest_mapping_is_optional_and_bound_to_47400(self):
+        for port in (47400, 50001):
+            with patch('netplay.online_guest_fetch', return_value=True), \
+                    patch('netlink.p2p_socket') as bind, patch('nat_pmp.temporary_mapping') as lease, \
+                    patch('netplay.start_emulator_session', return_value=0) as start:
+                bind.return_value.getsockname.return_value = ('0.0.0.0', port)
+                netplay.main(['guest', '--room', 'room', '--server', 'test', '--p2p-auto', '--nat-pmp'])
+                self.assertEqual(lease.called, port == 47400)
+                self.assertIs(start.call_args.args[0].mapped_socket, bind.return_value)
+
+    def test_auto_recovers_from_different_advertised_port_in_either_role(self):
+        for wrong_host in (True, False):
+            core = Mock()
+            core.captured.return_value = core.hashes.return_value = {}
+            server = netlink.open_socket(0, '127.0.0.1')
+            self.addCleanup(server.close)
+            cfg = dict(generic=True, p2p_auto=True, bind='127.0.0.1',
+                       relay=(server.getsockname(), b'12345678'), first_capture=1)
+            host = node.Node(core, 1, 0, 0, [0, 1], **cfg)
+            self.addCleanup(host.sock.close)
+            guest = node.Node(core, 2, 1, 0, [0, 1], **cfg,
+                              host=server.getsockname() if wrong_host else host.sock.getsockname())
+            self.addCleanup(guest.sock.close)
+            host.add_expected_peer(2, 1, guest.sock.getsockname() if wrong_host else server.getsockname())
+            host.sel_sync = guest.sel_sync = False
+            host.calibrate_delay = guest.calibrate_delay = True
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and not (host.started and guest.started):
+                host.pump()
+                guest.pump()
+                time.sleep(.002)
+            for player in (host, guest):
+                self.assertTrue(player.started, player.startup_report())
+                self.assertEqual(player.path_summary(), 'direct')
+                self.assertGreater(player.route.replies, 0)
+                self.assertEqual(player.route.relay_sent, 0)
+
+    def test_one_way_probe_does_not_validate_route(self):
+        player = node.Node(None, 1, 0, 0, [0, 1], p2p_auto=True, bind='127.0.0.1',
+                           relay=(('127.0.0.1', 9999), bytes(8)))
+        self.addCleanup(player.sock.close)
+        peer = player.add_expected_peer(2, 1, ('127.0.0.1', 12345))
+        packet = node.ROUTE_PACKET.pack(b'KHP1', player.session, bytes(12))
+        with patch.object(player, '_sendto', return_value=True) as send:
+            player.route.receive(player, peer, packet, peer.addr)
+            self.assertIn('recibidas 1, respuestas 0', player.startup_report())
+            self.assertIsNone(player.route.target)
+            player.route.relay_at -= 6
+            player._tx(peer, b'test')
+            send.assert_called_with(netlink.wrap(bytes(8), b'test'), player.relay_addr)
+            self.assertIn('relay enviado 1', player.startup_report())
+
+    def test_auto_interoperates_with_direct_only_peer_in_both_roles(self):
+        for updated_host in (True, False):
+            with self.subTest(updated_host=updated_host), patch('node.time.perf_counter') as clock, \
+                    patch('node.time.monotonic') as monotonic:
+                clock.return_value = monotonic.return_value = 100.0
+                core = Mock()
+                core.captured.return_value = core.hashes.return_value = {}
+                addresses = [('192.0.2.1', 47400), ('192.0.2.2', 3669)]
+                inbox = {addr: [] for addr in addresses}
+                players = []
+                for i, addr in enumerate(addresses):
+                    updated = updated_host == (i == 0)
+                    player = node.Node(core, i+1, i, 0, [0, 1], sock=Mock(), generic=True,
+                                       relay=(('192.0.2.3', 47500), b'12345678'),
+                                       host=addresses[0] if i else None, p2p_auto=updated,
+                                       p2p_only=not updated, first_capture=1)
+                    player.calibrate_delay = True
+                    player.sel_sync = False
+                    player.sock.sendto.side_effect = lambda data, dest, src=addr: (
+                        inbox[dest].append((data, src)) if dest in inbox else None)
+                    player._incoming = lambda addr=addr: (inbox[addr].pop(0) for _ in range(len(inbox[addr])))
+                    players.append(player)
+                players[0].add_expected_peer(2, 1, addresses[1])
+                auto = players[0 if updated_host else 1]
+                for step in range(160):
+                    clock.return_value = monotonic.return_value = 100.0 + step * .05
+                    for player in players:
+                        player.pump()
+                self.assertTrue(all(p.started for p in players), auto.startup_report())
+                self.assertEqual(auto.path_summary(), 'direct')
+                self.assertEqual(auto.route.relay_sent, 0)
+                self.assertEqual(auto.route.replies, 0)
+
+    def test_unconfirmed_direct_hello_does_not_block_relay(self):
+        with patch('node.time.perf_counter', return_value=100.0) as clock:
+            player = node.Node(None, 1, 0, 0, [0, 1], p2p_auto=True, sock=Mock(),
+                               relay=(('192.0.2.3', 47500), bytes(8)))
+            peer = player.add_expected_peer(2, 1, ('192.0.2.2', 47400))
+            peer.direct_rx = 105.1
+            clock.return_value = 105.1
+            player._send_hello()
+            self.assertEqual(player.sock.sendto.call_args.args[1], peer.addr)
+            clock.return_value = 105.25
+            player._send_hello()
+            self.assertEqual(player.sock.sendto.call_args.args[1], player.relay_addr)
+            self.assertIsNone(player.route.target)
+            self.assertEqual(player.route.relay_sent, 1)

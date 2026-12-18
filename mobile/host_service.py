@@ -84,7 +84,7 @@ def main():
 
     class StatusOutput:
         def __init__(self, output):
-            self.output, self.pending = output, ''
+            self.output, self.pending, self.path = output, '', ''
         def write(self, text):
             nonlocal terminal_message
             self.output.write(text)
@@ -112,6 +112,10 @@ def main():
                     with suppress(Exception):
                         show_notification(config.get('transport', 'direct'), config.get('role', 'host'), tr(message),
                                           incoming=phase == 'incoming')
+                elif line.startswith('failed: P2P'):
+                    terminal_message = line.removeprefix('failed: ')
+                elif line.startswith('P2P:'):
+                    report('waiting', line)
                 elif line.startswith(('PvP:', 'ZeroTier: conexión agotada.')):
                     terminal_message = line
                 elif line.startswith(('ZeroTier:', 'Prueba P2P:', 'IPv6:', 'connection: IPv6 directo')):
@@ -123,8 +127,9 @@ def main():
                     report('waiting', 'HOST P1 · UDP 47400\n' + line)
                 elif line.startswith('host: room '):
                     report('waiting', tr('HOST P1 · Sala publicada en el servidor UN5. Esperando jugador 2.'))
-                elif line == 'connection: P2P directo':
-                    report('waiting', tr('Conexión P2P directa'))
+                elif line in ('connection: P2P directo', 'connection: Netplay (relay)'):
+                    self.path = line.removeprefix('connection: ')
+                    report('waiting', tr('Conexión P2P directa') if self.path == 'P2P directo' else self.path)
                 elif line.startswith('guest:'):
                     report('waiting', 'CLIENTE P2 · ' + line)
                 elif line.startswith('waiting for the other PC'):
@@ -134,7 +139,7 @@ def main():
                            if config.get('transport') in ('server', 'p2p') else
                            tr('HOST P1 · Esperando jugador 2 en UDP 47400. Mantén ARMSX2 visible y reanudado.'))
                 elif line.startswith('frame='):
-                    report('playing', line)
+                    report('playing', f'{self.path} · {line}' if self.path else line)
             return len(text)
         def flush(self):
             self.output.flush()

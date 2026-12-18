@@ -412,7 +412,7 @@ def make_args(cfg: dict, action: str, state_path=None):
                        '--port', HOST_PORT, '--no-announce', '--no-share-state']
     args += ["--server", SERVER_ADDR, "--api-url", SERVER_URL]
     if cfg.get('transport') == 'p2p':
-        args.append('--p2p-only')
+        args.append('--p2p-auto')
     if action == "host":
         if cfg.get("ignore_desync", False):              # so o host detecta desync
             args.append("--ignore-desync")

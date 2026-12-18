@@ -37,6 +37,10 @@ el **slot 1 de ARMSX2** antes de jugar.
    carga el slot 1 y valida la firma NetPad antes de conectar.
 6. Para ZeroTier, ambos dispositivos deben estar autorizados en la misma red.
    El cliente introduce la IP ZeroTier del host. El relay principal usa sus salas.
+   En salas públicas P2P ambos jugadores deben actualizar el launcher. Se
+   intenta UDP 47400 y, si está ocupado, un puerto automático. Si la prueba
+   directa falla durante 5 segundos, se usa Netplay por relay. El servicio
+   muestra la ruta activa y el diagnóstico de conexión durante la espera.
 
 **Instalación automática pendiente:** las propuestas 0.4.1/0.4.2 fueron rechazadas
 al probar ARMSX2 2.9.3. Descargar y exportar funciona, pero PINE no permite

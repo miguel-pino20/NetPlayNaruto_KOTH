@@ -2303,7 +2303,7 @@ class Launcher(tk.Tk):
 
     # ================================================================ acoes
     def _spawn(self, args, label, allow_missing_symbols=False, session_env=None, *, cfg=None):
-        reserve = (args[:1] == ['host'] and ('--private-test' in args or '--p2p-only' in args)
+        reserve = (('--p2p-auto' in args or (args[:1] == ['host'] and '--private-test' in args))
                    and self.reserve_p2p_port.get())
         if reserve:
             args = [*args, '--nat-pmp']
