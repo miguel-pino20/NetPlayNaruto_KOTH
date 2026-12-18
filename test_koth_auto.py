@@ -108,3 +108,16 @@ class KothAutoTests(unittest.TestCase):
             a.pump()
             b.pump()
         self.assertEqual((a.path_summary(), b.path_summary()), ('direct', 'direct'))
+
+    def test_two_auto_clients_when_only_probes_are_blocked(self):
+        a, b, _ = self.pair()
+        for player in (a, b):
+            next(iter(player.peers.values())).t0 -= 1.1
+            send = player._sendto
+            player._sendto = lambda data, addr, send=send: (
+                False if data[:4] in (b'KHP1', b'KHA1') else send(data, addr))
+        self.connect(a, b)
+        for player in (a, b):
+            self.assertTrue(player.route.compatible)
+            self.assertEqual(player.path_summary(), 'direct')
+            self.assertEqual(player.route.relay_sent, 0)

@@ -1407,7 +1407,7 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                 return 0
             if server_mode or private or ipv6:
                 path = node.path_summary()                  # direct (hole punched) or relay (through the server)
-                if node.p2p_auto and path == 'relay' and not node.route.relay_received:
+                if node.route and path == 'relay' and not node.route.relay_received:
                     path = 'connecting'
                 if path != last_path:
                     mode = path
@@ -1526,7 +1526,7 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                     if h['abort']:
                         print('the game gave up waiting for inputs (stall timeout).')
                         return 2
-                elif node.p2p_auto:
+                elif node.p2p_auto or node.koth_auto:
                     print('P2P: ' + node.startup_report(), flush=True)
                 else:
                     print('waiting for the other PC ...')

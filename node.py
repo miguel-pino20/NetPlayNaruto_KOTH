@@ -92,7 +92,7 @@ class Peer:
 
 
 # Public P2P and KOTH use the principal room for rendezvous and keeps its relay available.
-# Confirm a round trip using probes or the timestamp echoed by a direct-only PvP client.
+# Confirm a round trip using probes or the timestamp echoed by a direct-only client.
 ROUTE_PACKET = struct.Struct('<4sI12s')
 
 
@@ -123,12 +123,19 @@ class AutoRoute:
     def offer_hello(self, node, peer, packet, stamp):
         # Older P2P peers only understand wire.HELLO. Reply to a validated
         # direct greeting at its observed source port, even after relay timeout.
-        if self.target or not peer.direct_rx or peer.relay_rx:
+        if self.target or peer.relay_rx:
             return False
         now = time.perf_counter()
+        # Two automatic KOTH clients can both be waiting for a greeting
+        # if only the probe format is blocked. Initiate HELLO before fallback.
+        if not peer.direct_rx:
+            if not node.koth_auto or now - peer.t0 < 1 or now >= self.relay_at:
+                return False
+        elif now - peer.direct_rx >= 2:
+            return False
         # Leave distinct HELLO timestamps for relay attempts, so a relay
         # echo cannot be mistaken for a successful direct round trip.
-        if now - peer.direct_rx >= 2 or (now >= self.relay_at and now < self.next_direct_hello):
+        if now >= self.relay_at and now < self.next_direct_hello:
             return False
         self.next_direct_hello = now + .25
         self.hello_times = {t: info for t, info in self.hello_times.items() if now - info[1] < 2}
@@ -596,7 +603,7 @@ class Node:
                 # Keep the advertised endpoint even when the LAN route wins.
                 if self.p2p_only and not peer.direct_rx and peer.addr and peer.addr[1] and peer.addr not in peer.cands:
                     peer.cands.append(peer.addr)
-                if self.p2p_auto:
+                if self.route:
                     self.route.direct_packet(m, addr, now_t)
                 peer.addr, peer.direct_rx = addr, now_t      # follows the peer if its NAT port changed
             self._clock(peer, m)
@@ -851,7 +858,7 @@ class Node:
                              name=self.name, slot=self.slot, auto_delay=self._hello_choice(now), echo=p.last_t,
                              hold=(now - p.last_rx) & 0xFFFFFFFF if p.last_t else 0)
             p.seq += 1
-            if self.p2p_auto and self.route.offer_hello(self, p, pkt, now):
+            if self.route and self.route.offer_hello(self, p, pkt, now):
                 continue
             self._tx(p, pkt)
 

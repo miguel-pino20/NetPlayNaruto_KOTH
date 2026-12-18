@@ -214,6 +214,12 @@ class P2PTests(unittest.TestCase):
             self.assertIn('relay enviado 1', player.startup_report())
 
     def test_auto_interoperates_with_direct_only_peer_in_both_roles(self):
+        self.check_direct_compatibility(koth=False)
+
+    def test_koth_auto_accepts_direct_only_in_both_roles(self):
+        self.check_direct_compatibility(koth=True)
+
+    def check_direct_compatibility(self, koth):
         for updated_host in (True, False):
             with self.subTest(updated_host=updated_host), patch('node.time.perf_counter') as clock, \
                     patch('node.time.monotonic') as monotonic:
@@ -227,7 +233,9 @@ class P2PTests(unittest.TestCase):
                     updated = updated_host == (i == 0)
                     player = node.Node(core, i+1, i, 0, [0, 1], sock=Mock(), generic=True,
                                        relay=(('192.0.2.3', 47500), b'12345678'),
-                                       host=addresses[0] if i else None, p2p_auto=updated,
+                                       host=addresses[0] if i else None, p2p_auto=updated and not koth,
+                                       koth_auto='0.0.0.0' if updated and koth else None,
+                                       epoch='round-2' if koth else 0,
                                        p2p_only=not updated, first_capture=1)
                     player.calibrate_delay = True
                     player.sel_sync = False
