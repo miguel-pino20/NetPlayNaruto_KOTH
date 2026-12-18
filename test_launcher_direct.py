@@ -232,3 +232,30 @@ class NarutoRoomListingTests(unittest.TestCase):
         self.assertEqual([r['id'] for r in backend.online_rooms], ['un5', 'un6', 'legacy'])
         self.assertEqual(backend.online_error, '')
         self.assertFalse(backend._online_busy)
+
+
+class MatchStatusTests(unittest.TestCase):
+    def test_console_follows_live_connection_and_reopens(self):
+        from unittest.mock import Mock
+        import launcher
+
+        app = SimpleNamespace(console_window=None, console_status=Mock(), match_connection='',
+                              backend=SimpleNamespace(session_role='host'), koth_live_state={},
+                              status_key='STARTING', _log=Mock())
+        app._set_status = lambda key, color: launcher.Launcher._set_status(app, key, color)
+        line = lambda text: launcher.Launcher._on_line(app, text)
+        with patch('launcher.tr', side_effect=lambda key: 'EN PARTIDA' if key == 'st.IN MATCH' else key):
+            line('connection: P2P directo')
+            line('match released')
+            app.console_window = True
+            app._set_status(app.status_key, app.status_color)
+            label = lambda: app.console_status.configure.call_args.kwargs['text']
+            self.assertEqual(label(), 'EN PARTIDA · P2P')
+            for path, name in [('relay', 'Netplay'), ('direct', 'P2P'), ('ZeroTier', 'ZeroTier'),
+                               ('Netplay (relay)', 'Netplay'), ('IPv6 directo', 'P2P (IPv6)')]:
+                line('connection: ' + path)
+                self.assertEqual(label(), 'EN PARTIDA · ' + name)
+            line('connection: connecting')
+            self.assertEqual(label(), 'EN PARTIDA')
+            app._set_status('READY', 'green')
+            self.assertEqual(label(), 'st.READY')

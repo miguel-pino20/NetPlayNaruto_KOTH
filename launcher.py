@@ -158,6 +158,7 @@ class Launcher(tk.Tk):
         self.guest_labels: dict = {}                      # id da sala -> Label por cima da celula GUEST
         self._avimgs: dict = {}                           # url do avatar -> PhotoImage (precisa manter referencia)
         self._history: list = []                          # (texto, tag) do console: reaplicado ao trocar de idioma
+        self.match_connection = ""
         self.status_key, self.status_color = "READY", MUTED
 
         apply_style(self)
@@ -2280,9 +2281,11 @@ class Launcher(tk.Tk):
         """`text` e a chave do status (READY, IN MATCH, ...); o rotulo mostrado vem do idioma atual."""
         color = COLORS.get(color, color)                  # aceita nome do backend ou hex
         self.status_key, self.status_color = text, color
-        key = "st." + text
         if self.console_window is not None:
-            self.console_status.configure(text=tr(key), fg=color)
+            label = tr("st." + text)
+            if text == "IN MATCH" and self.match_connection:
+                label += " · " + self.match_connection
+            self.console_status.configure(text=label, fg=color)
 
     def _set_buttons(self, running):
         self._show_stop()
@@ -2316,6 +2319,7 @@ class Launcher(tk.Tk):
         if reserve:
             self.reserve_p2p_port.set(False)
         self._log(f"\n▶ {label}", "info")
+        self.match_connection = ""
         self._set_status("STARTING", BLUE)
         self._set_buttons(True)
         self._refresh_restart()
@@ -3018,10 +3022,17 @@ class Launcher(tk.Tk):
         self.after(80, self._drain)
 
     def _on_line(self, line):
-        if line.startswith('connection: ') and self.backend.session_role == 'hill':
-            state = self.koth_live_state
+        if line.startswith('connection: '):
             path = line.removeprefix('connection: ').strip()
-            if state.get('role') in ('host', 'guest') and path in ('P2P directo', 'ZeroTier', 'Netplay (relay)'):
+            self.match_connection = {
+                'direct': 'P2P', 'P2P directo': 'P2P', 'IPv6 directo': 'P2P (IPv6)',
+                'relay': 'Netplay', 'Netplay (relay)': 'Netplay', 'ZeroTier': 'ZeroTier',
+            }.get(path, '')
+            if self.status_key == 'IN MATCH':
+                self._set_status(self.status_key, self.status_color)
+            state = self.koth_live_state
+            if (self.backend.session_role == 'hill' and state.get('role') in ('host', 'guest')
+                    and path in ('P2P directo', 'ZeroTier', 'Netplay (relay)')):
                 state['reason'] = path
                 self.koth_panel.display(state['event'], state['role'], path)
         if line.startswith('PVP_RESTART '):
@@ -3054,6 +3065,7 @@ class Launcher(tk.Tk):
             self.backend.publish_default(self.game)
 
     def _on_exit(self, code):
+        self.match_connection = ""
         self._log(tr("log.finished", code=code), "success" if code in (0, None) else "error")
         self.backend.on_exit()
         self._koth_pending = False
