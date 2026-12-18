@@ -52,7 +52,7 @@ import urllib.request
 from pathlib import Path
 
 from i18n import tr
-from netlink import DEFAULT_SERVER, DEFAULT_API_URL, UN6_ORIGINAL_STATE_TAG, UN6_ORIGINAL_SYMBOLS_TAG, default_file, quic_room_api
+from netlink import DEFAULT_SERVER, DEFAULT_API_URL, UN6_ORIGINAL_STATE_TAG, UN6_ORIGINAL_SYMBOLS_TAG, default_file
 from appdata import CONFIG_FILE, DATA_DIR, STATE_NAME, STATE_PATH, SYMBOLS_PATH, write_json      # noqa: F401
 from discord_auth import (UA, ssl_context, AccountError, DiscordMixin, account_game_nick, api_call,   # noqa: F401
                           fetch_avatar)
@@ -81,7 +81,7 @@ AVATAR_RETRY = 30.0                                    # s ate tentar baixar de 
 # sozinha. A sessao do Discord NAO fica aqui: tem arquivo proprio (session.json).
 # (chaves antigas salvas no json, como "nick", "delay" ou "session", sao ignoradas por load_config)
 DEFAULTS = dict(mode="host", control="p1", room_id="", ignore_desync=False, state_dir="", lang="", show_background=True,
-                hill_url="", hill_address="", hill_ticket="", hill_event_id="", hill_player_name="", hill_spectators=True, hill_transport="zerotier",
+                hill_url="", hill_address="", hill_ticket="", hill_event_id="", hill_player_name="", hill_spectators=True, hill_transport="auto",
                 zerotier_address="", zerotier_host="", zerotier_role="host", background_id="",
                 character_id="", character_version="", banner_id="", banner_version="", pvp_game="UN6")
 
@@ -410,14 +410,8 @@ def make_args(cfg: dict, action: str, state_path=None):
             raise ValueError('La prueba de escritorio requiere P1.')
         return args + ['--server', '', '--private-test', test_code(cfg['test_code']),
                        '--port', HOST_PORT, '--no-announce', '--no-share-state']
-    if cfg.get('transport') == 'quic-local':
-        return args + ['--server', '', '--quic',
-                       '--bind-address', cfg['quic_local_ip'], '--port', HOST_PORT,
-                       '--no-announce', '--no-share-state']
     args += ["--server", SERVER_ADDR, "--api-url", SERVER_URL]
-    if cfg.get('transport') == 'quic':
-        args.append('--quic')
-    elif cfg.get('transport') == 'p2p':
+    if cfg.get('transport') == 'p2p':
         args.append('--p2p-only')
     if action == "host":
         if cfg.get("ignore_desync", False):              # so o host detecta desync
@@ -512,7 +506,7 @@ class Backend(DiscordMixin):
         role = args[0] if args else ""
         self.session_role = role
         direct = '--server' in args and args[args.index('--server')+1] == ''
-        if role in ("host", "guest") and not direct and '--quic' not in args:
+        if role in ("host", "guest") and not direct:
             room = args[args.index("--room") + 1] if "--room" in args[:-1] else ""
             threading.Thread(target=self._presence_loop, args=(self.proc, role, room), daemon=True).start()
         return self.last_cmd
@@ -627,22 +621,19 @@ class Backend(DiscordMixin):
         threading.Thread(target=work, daemon=True).start()
 
     # ---------------------------------------------------------------- salas do servidor online
-    def poll_rooms(self, quic=False):
+    def poll_rooms(self):
         """Chame com frequencia: a cada 3 s consulta o servidor (em thread) e atualiza online_rooms/online_error.
         online_rooms e SUBSTITUIDA (nunca editada) a cada resposta: quem compara por identidade sabe que mudou.
         Cada sala traz {id, nick, delay, tag, status, players:{host, guest}, phase, ping, elapsed, fetched}."""
-        if self._online_busy or (getattr(self, '_online_quic', False) == quic
-                                 and time.monotonic() - self._online_at < 3.0):
+        if self._online_busy or time.monotonic() - self._online_at < 3.0:
             return
-        self._online_quic = quic
         self._online_at, self._online_busy = time.monotonic(), True
 
         def work():
             try:
-                rooms = (quic_room_api(SERVER_URL, timeout=4).list_rooms() if quic else
-                         api_call(SERVER_URL, "GET", "/rooms", timeout=4.0).get("rooms", []))
+                data = api_call(SERVER_URL, "GET", "/rooms", timeout=4.0)
                 now = time.monotonic()
-                self.online_rooms = [dict(r, fetched=now) for r in rooms if isinstance(r, dict) and r.get("game", "un5") in ("un5", "un6")]
+                self.online_rooms = [dict(r, fetched=now) for r in data.get("rooms", []) if isinstance(r, dict) and r.get("game", "un5") in ("un5", "un6")]
                 self.online_error = ""
             except Exception as exc:                      # noqa: BLE001 - mostrado no card Rooms
                 self.online_rooms, self.online_error = [], str(exc)

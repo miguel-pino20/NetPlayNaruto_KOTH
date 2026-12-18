@@ -19,6 +19,7 @@ def tr(message, **values):
 
 # Spanish source text maps to English and Brazilian Portuguese.
 TRANSLATIONS = {
+    'Crear sala P2P': ('Create P2P room', 'Criar sala P2P'),
     'Gestión de NAT': ('NAT settings', 'Gestão de NAT'),
     'Comprobar NAT': ('Check NAT', 'Testar NAT'),
     'Prueba UDP antes de jugar. Ambos deben elegir P2P.': ('Test UDP before playing. Both players must select P2P.', 'Teste o UDP antes de jogar. Ambos devem escolher P2P.'),
@@ -259,10 +260,6 @@ TRANSLATIONS = {
         'Movable floating control',
         'Controle flutuante móvel',
     ),
-    'Invitación QUIC local': ('Local QUIC invitation', 'Convite QUIC local'),
-    'Prueba QUIC local': ('Local QUIC test', 'Teste QUIC local'),
-    'Crear sala QUIC': ('Create QUIC room', 'Criar sala QUIC'),
-    'Conexión QUIC directa': ('Direct QUIC connection', 'Conexão QUIC direta'),
     'Crear partida como jugador 1': (
         'Host a match as player 1',
         'Criar partida como jogador 1',

@@ -63,6 +63,23 @@ class HillTests(unittest.TestCase):
         snapshot.update(role='guest', host=None)
         self.assertIn('P1 (A)', hill.waiting_reason(snapshot))
 
+    @patch.dict(os.environ, {'UN5_HILL_TICKET': 'private-ticket'})
+    @patch('hill.time.sleep')
+    @patch('hill.subprocess.Popen')
+    @patch('hill.sync')
+    def test_auto_keeps_principal_room_and_probes_direct(self, sync, popen, sleep):
+        self.args.transport = 'auto'
+        host = dict(self.snapshot(), transport='relay')
+        sync.side_effect = [host, dict(host, status='finished'), {}]
+        popen.return_value.poll.return_value = None
+        self.assertEqual(hill.run(self.args), 0)
+        self.assertEqual(sync.call_args_list[0].args[2]['transport'], 'relay')
+        command = popen.call_args.args[0]
+        self.assertIn('--room-file', command)
+        self.assertIn('--koth-relay', command)
+        self.assertNotIn('--relay-only', command)
+        self.assertEqual(command[command.index('--koth-auto') + 1], self.args.address)
+
     @patch.dict(os.environ, {'UN5_HILL_TICKET': 'watch-ticket', 'UN5_NETPLAY_SESSION': 'private-session'})
     @patch('hill.time.sleep')
     @patch('hill.subprocess.Popen')

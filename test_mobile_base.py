@@ -244,40 +244,10 @@ class MobileHostTests(unittest.TestCase):
         self.assertNotIn('--bind-address', args)
         self.assertEqual(args[args.index('--room-file') + 1], '/private/mobile/host-room.json')
 
-    def test_quic_host_and_guest_use_the_shared_online_transport(self):
-        from mobile.host import session_arguments
-        from netplay import main
-
-        for role in ('host', 'guest'):
-            config = {'directory': '/private/mobile', 'game': 'un6', 'pine_slot': 28011,
-                      'stop_file': '/private/mobile/host.stop', 'transport': 'quic',
-                      'room_id': 'abc123', 'role': role}
-            with self.subTest(role=role), patch('netplay.cmd_play') as play:
-                main(session_arguments(config))
-                args, is_host = play.call_args.args
-                self.assertEqual(is_host, role == 'host')
-                self.assertTrue(args.server)
-                self.assertTrue(args.quic)
-                self.assertFalse(args.relay_only)
-                if is_host:
-                    self.assertTrue(args.room_file.endswith('/host-room.json'))
-                else:
-                    self.assertEqual(args.room, 'abc123')
-                    self.assertTrue(args.fetch_state)
-
     def test_host_rejects_invalid_game_before_accessing_emulator(self):
         from mobile.host import paths
         with self.assertRaises(ValueError):
             paths('/private/mobile', 'don')
-
-    def test_quic_import_failure_is_reported_before_opening_pine(self):
-        from mobile.host import run_host
-        config = {'directory': '/private/mobile', 'game': 'un6', 'pine_slot': 28011,
-                  'stop_file': '/private/mobile/host.stop', 'transport': 'quic'}
-        with patch.dict('sys.modules', {'quic_link': None}), patch('mobile.host.wait_for_match') as prepare:
-            with self.assertRaisesRegex(RuntimeError, 'No se pudo cargar QUIC en Android: .*quic_link'):
-                run_host(config, lambda *_: None)
-            prepare.assert_not_called()
 
     def test_host_does_not_open_socket_without_shared_files(self):
         import tempfile

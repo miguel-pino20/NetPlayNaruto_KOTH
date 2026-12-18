@@ -49,7 +49,7 @@ from i18n import has, tr
 from koth_client import DEFAULT_URL, KOTH_STATES, event_for_ticket, game_downloads
 from launcher_account import DiscordDialog, FightHistory, ProfileDialog, StoreView
 from launcher_core import SERVER_ADDR
-from netlink import QUIC_ROOM_PREFIX, is_quic_room, is_p2p_room
+from netlink import is_p2p_room
 from launcher_koth import KothPanel
 from launcher_tournaments import TournamentPanel
 from launcher_theme import (ACCENT, ACCENT_HI, BG, BLUE, BORDER, COLORS, DIM, GREEN, MUTED, ON_ACCENT, PANEL, RED, TEXT, WARN,
@@ -1484,7 +1484,7 @@ class Launcher(tk.Tk):
 
         self.casual_box = tk.Frame(inner, bg=PANEL)
         self.casual_box.pack(fill='x')
-        Segmented(self.casual_box, [('netplay', 'Netplay'), ('p2p', 'P2P'), ('quic', 'QUIC'), ('zerotier', 'ZeroTier')], self.casual_transport,
+        Segmented(self.casual_box, [('netplay', 'Netplay'), ('p2p', 'P2P'), ('zerotier', 'ZeroTier')], self.casual_transport,
                   self._change_transport).pack(fill='x', pady=(8, 0))
         game_row = tk.Frame(self.casual_box, bg=PANEL)
         game_row.pack(fill="x", pady=(8, 0))
@@ -1603,8 +1603,6 @@ class Launcher(tk.Tk):
         self.ipv6_button = PillButton(top, text='IPv6', style='Small.TButton', command=self._ipv6_session)
         self.private_button = PillButton(top, text='Prueba P2P', style='Small.TButton',
                                          command=self._private_test)
-        self.quic_local_button = PillButton(top, text=tr('rooms.quic_local'), style='Small.TButton',
-                                           command=self._start_quic_local)
         self.rooms_status = tk.Label(top, text="", bg=PANEL, fg=DIM, font=("Segoe UI", 9), anchor="e",
                                      justify="right")
         self.rooms_status.pack(side="right")
@@ -1789,8 +1787,8 @@ class Launcher(tk.Tk):
         if not casual:
             panel.refresh()
         transport = self.casual_transport.get()
-        host_label = {'zerotier': 'nav.zt_host', 'quic': 'nav.quic_host'}.get(transport, 'nav.net_host')
-        rooms_hint = {'zerotier': 'rooms.zt_hint', 'quic': 'rooms.quic_hint'}.get(transport, 'rooms.join_hint')
+        host_label = {'zerotier': 'nav.zt_host', 'p2p': 'nav.p2p_host'}.get(transport, 'nav.net_host')
+        rooms_hint = {'zerotier': 'rooms.zt_hint', 'p2p': 'rooms.p2p_hint'}.get(transport, 'rooms.join_hint')
         self.start_btn.configure(text=tr('koth.join' if mode == 'koth' else host_label))
         self.rooms_hint.configure(text=tr(rooms_hint))
         if casual and transport == 'p2p':
@@ -1799,10 +1797,6 @@ class Launcher(tk.Tk):
         else:
             self.ipv6_button.pack_forget()
             self.private_button.pack_forget()
-        if casual and transport == 'quic':
-            self.quic_local_button.pack(side='right', before=self.rooms_status, padx=(10, 0))
-        else:
-            self.quic_local_button.pack_forget()
         if direct:
             self.zt_room_actions.pack(side="right", before=self.rooms_status, padx=(10, 0))
         else:
@@ -2044,8 +2038,6 @@ class Launcher(tk.Tk):
         name = host.get("nick") or r.get("nick") or "?"
         if is_p2p_room(r):
             name = nat_check.room_label(r, name, i18n.get_lang())
-        if is_quic_room(r):
-            name = name.removeprefix(QUIC_ROOM_PREFIX)
         return (name, self._avatar_image(host.get("avatar_url")), values, ())
 
     def _guest_img(self, r):
@@ -2148,11 +2140,10 @@ class Launcher(tk.Tk):
             address = self.v['zerotier_address'].get().strip()
             found, error = self._local_rooms(address)
         else:
-            quic = self.casual_transport.get() == 'quic'
-            self.backend.poll_rooms(quic)
+            self.backend.poll_rooms()
             found, error = self.backend.online_rooms, self.backend.online_error
             p2p = self.casual_transport.get() == 'p2p'
-            found = [room for room in found if is_quic_room(room) == quic and is_p2p_room(room) == p2p]
+            found = [room for room in found if is_p2p_room(room) == p2p]
         self.rooms_data = {r["id"]: r for r in found}
         ids = [r["id"] for r in found]
         tree = self.rooms_tree
@@ -2578,8 +2569,10 @@ class Launcher(tk.Tk):
             ticket_field = field('hill.ticket', ticket, secret=True)
 
         tk.Label(dialog, text=tr('hill.transport'), bg=PANEL, fg=TEXT).pack(anchor='w', pady=(8, 3))
-        network = ttk.Combobox(dialog, values=('ZeroTier', 'Netplay'), state='readonly')
-        network.set('Netplay' if self.v['hill_transport'].get() == 'relay' else 'ZeroTier')
+        networks = {'Auto (P2P → ZeroTier → Netplay)': 'auto', 'ZeroTier': 'zerotier', 'Netplay': 'relay'}
+        network = ttk.Combobox(dialog, values=tuple(networks), state='readonly')
+        network.set(next((label for label, key in networks.items() if key == self.v['hill_transport'].get()),
+                         next(iter(networks))))
         network.pack(fill='x')
         Switch(dialog, tr('hill.spectators'), self.v['hill_spectators']).pack(anchor='w', pady=(10, 0))
         if event and self.backend.session:
@@ -2598,8 +2591,12 @@ class Launcher(tk.Tk):
                 return messagebox.showerror(tr('hill.title'), str(error), parent=dialog)
             if name:
                 self.v['hill_player_name'].set(name)
-            transport = 'relay' if network.get() == 'Netplay' else 'zerotier'
-            address = '0.0.0.0' if transport == 'relay' else self._saved_zerotier_address()
+            transport = networks[network.get()]
+            if transport == 'auto':
+                from hill import optional_zerotier
+                address = optional_zerotier(self.v['zerotier_address'].get())
+            else:
+                address = '0.0.0.0' if transport == 'relay' else self._saved_zerotier_address()
             if not address:
                 return
             self.v['hill_transport'].set(transport)
@@ -2834,49 +2831,6 @@ class Launcher(tk.Tk):
             self._spawn(args, 'Prueba P2P', cfg=self.cfg())
         self._sync_for_match(launch, sync=lambda: self.backend.sync_default(self.game))
 
-    def _start_quic_local(self):
-        if self.backend.running or self._koth_pending or self._after_sync or self._after_allow:
-            return
-        if not self._ensure_state_dir() or not self._pick_game():
-            return
-        from secrets import token_hex
-        from netlink import parse_quic_local_invite
-        from rooms import local_ipv4s
-
-        key = token_hex(16)
-        candidates = []
-        for address in local_ipv4s():
-            try:
-                candidates.append(parse_quic_local_invite(f'{address}@{key}')[0])
-            except ValueError:
-                continue
-        label = tr('rooms.quic_local')
-        address = simpledialog.askstring(label, tr('rooms.quic_local_ip'), parent=self,
-                                         initialvalue=candidates[0] if candidates else '')
-        if address is None:
-            return
-        try:
-            address, _ = parse_quic_local_invite(f'{address.strip()}@{key}')
-        except ValueError as error:
-            return messagebox.showerror(label, str(error), parent=self)
-        invitation = f'{address}@{key}'
-        cfg = dict(self.cfg(), transport='quic-local', quic_local_ip=address)
-
-        def launch():
-            try:
-                args = core.make_args(cfg, 'host', cfg['state_file'])
-            except ValueError as error:
-                self._set_status('READY', MUTED)
-                return messagebox.showerror(label, str(error), parent=self)
-            self._spawn(args, label, cfg=self.cfg(), session_env={'UN5_QUIC_LOCAL_KEY': key})
-            if not self.backend.running:
-                return
-            self.clipboard_clear()
-            self.clipboard_append(invitation)
-            messagebox.showinfo(label, tr('rooms.quic_local_invite', code=invitation), parent=self)
-
-        self._sync_for_match(launch, sync=lambda: self.backend.sync_default(self.game))
-
     def _sync_for_match(self, launch, *, sync=None):
         self._after_sync = launch
         self._log("\n▶ " + tr("run.checking"), "info")
@@ -2889,7 +2843,7 @@ class Launcher(tk.Tk):
             sync()
 
     def _launch(self, role, transport='netplay'):
-        if role == "guest" and transport != 'quic':       # QUIC requests authorization in the worker
+        if role == "guest":                               # the server decides first (same IP / same account)
             self._log(tr("run.permission"), "info")
             self._set_status("LOADING", BLUE)
             self._set_buttons(True)
@@ -2900,7 +2854,7 @@ class Launcher(tk.Tk):
         self._launch_now(role, transport)
 
     def _launch_now(self, role, transport='netplay'):
-        cfg = {**self.cfg(), 'transport': transport}
+        cfg = dict(self.cfg(), transport=transport)
         try:
             args = core.make_args(cfg, role, cfg["state_file"])
         except ValueError as error:
@@ -2917,9 +2871,8 @@ class Launcher(tk.Tk):
         # A sessao de Discord vai so para o placar (scoreboard.py) enviar o resultado ao site; UN5_NETPLAY_SESSION
         # nao e usado aqui para nao ligar presenca/allow do netplay casual.
         session = getattr(self.backend, 'session', '') or ''
-        session_env = {'UN5_SCOREBOARD_SESSION': session} if session else {}
         self._spawn(args, label, allow_missing_symbols=(role == "guest"),
-                    session_env=session_env, cfg=cfg)
+                    session_env={'UN5_SCOREBOARD_SESSION': session} if session else None, cfg=cfg)
 
     def solo(self):
         if not self._pick_game():
@@ -3065,6 +3018,12 @@ class Launcher(tk.Tk):
         self.after(80, self._drain)
 
     def _on_line(self, line):
+        if line.startswith('connection: ') and self.backend.session_role == 'hill':
+            state = self.koth_live_state
+            path = line.removeprefix('connection: ').strip()
+            if state.get('role') in ('host', 'guest') and path in ('P2P directo', 'ZeroTier', 'Netplay (relay)'):
+                state['reason'] = path
+                self.koth_panel.display(state['event'], state['role'], path)
         if line.startswith('PVP_RESTART '):
             phase = line.split()[-1]
             if sys.platform == 'win32':

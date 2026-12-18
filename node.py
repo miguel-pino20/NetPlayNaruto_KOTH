@@ -91,10 +91,76 @@ class Peer:
         self.t0 = time.perf_counter()        # when we started trying to reach this peer
 
 
+# KOTH uses the principal room for rendezvous and keeps its relay available.
+# A nonce round trip is required before using a direct route for game traffic.
+ROUTE_PACKET = struct.Struct('<4sI12s')
+
+
+class HillRoute:
+    def __init__(self, peer, local_zt):
+        self.direct = [peer.addr]
+        self.zt = []
+        for addr in peer.cands:
+            if netlink.via_zerotier(local_zt, addr):
+                self.zt.append(addr)
+            elif addr not in self.direct:
+                self.direct.append(addr)
+        # Retain the public IP in the allowlist after switching to a VPN address.
+        if peer.addr not in peer.cands:
+            peer.cands.append(peer.addr)
+        self.target = None
+        self.pending = {}
+        self.next_probe = 0
+        self.last_reply = 0
+        self.relay_at = peer.t0 + 5
+
+    def tick(self, node, peer):
+        now = time.perf_counter()
+        if self.target and now - self.last_reply >= 2:
+            self.pending.clear()
+            self.target = None
+            self.relay_at = now
+            self.next_probe = now
+        if now < self.next_probe:
+            return
+        self.next_probe = now + (.5 if self.target else 1 if now >= self.relay_at else .2)
+        self.pending = {key: item for key, item in self.pending.items() if now - item[1] < 2}
+        if self.target:
+            addresses = [self.target]
+        else:
+            addresses = self.direct + (self.zt if now - peer.t0 >= 3 else [])
+        for addr in addresses:
+            nonce = os.urandom(12)
+            self.pending[nonce] = (addr[0], now)
+            node._sendto(ROUTE_PACKET.pack(b'KHP1', node.session, nonce), addr)
+
+    def receive(self, node, peer, data, addr):
+        if len(data) != ROUTE_PACKET.size or not node._known_ip(peer, addr):
+            return
+        kind, session, nonce = ROUTE_PACKET.unpack(data)
+        if session != node.session:
+            return
+        if kind == b'KHP1':
+            node._sendto(ROUTE_PACKET.pack(b'KHA1', session, nonce), addr)
+            return
+        sent = self.pending.pop(nonce, None)
+        now = time.perf_counter()
+        if not sent or sent[0] != addr[0] or now - sent[1] >= 2:
+            return
+        if self.target is None or addr == self.target:
+            self.target = peer.addr = addr
+            self.last_reply = now
+
+    def path(self, peer):
+        if self.target:
+            return 'zerotier' if self.target in self.zt else 'direct'
+        return 'relay' if peer.relay_rx or time.perf_counter() >= self.relay_at else 'connecting'
+
+
 class Node:
     def __init__(self, core, member, slot, bind_port, active, delay=3, tag='00' * 8, name='', host=None,
                  expect=None, loss=0.0, bind='0.0.0.0', first_capture=0, sock=None, relay=None, cands=None,
-                 punch_s=2.5, relay_only=False, p2p_only=False, epoch=0, roster_locked=False, generic=False, quic=None):
+                 punch_s=2.5, relay_only=False, p2p_only=False, epoch=0, roster_locked=False, generic=False, koth_auto=None):
         """member: 1 for the host, 2.. for guests.  slot: this PC's input slot.  active: slots that have a player.
         host: (ip, port) of the host when this PC is a guest, None for the host.
         Online mode (rendezvous server): sock = the UDP socket the server already saw (same NAT mapping), relay =
@@ -120,8 +186,9 @@ class Node:
             sock.bind((bind, bind_port))
         self.sock = sock
         self.sock.setblocking(False)
-        self.quic = quic
         self.relay = relay
+        self.koth_auto = koth_auto
+        self.route = None
         self.relay_only = relay_only
         self.p2p_only = p2p_only
         self.relay_addr = tuple(relay[0]) if relay else None
@@ -132,6 +199,8 @@ class Node:
         if not self.is_host:
             self.peers[1].cands = [tuple(c) for c in (cands or [])]
             self.peers[1].strict = relay is not None
+            if koth_auto:
+                self.route = HillRoute(self.peers[1], koth_auto)
         self.expect = (len(self.active) - 1) if expect is None and self.is_host else (1 if expect is None else expect)
         self.first_capture = first_capture
         self._init_input_frames(delay)
@@ -228,12 +297,6 @@ class Node:
 
     # ---- helpers -------------------------------------------------------------------------------------------------
     def _sendto(self, datagram, addr):
-        if self.quic is not None:
-            self.quic.send(datagram, addr, self._send_udp)
-        else:
-            self._send_udp(datagram, addr)
-
-    def _send_udp(self, datagram, addr):
         if self.loss and random.random() < self.loss:
             return
         try:
@@ -247,13 +310,21 @@ class Node:
     def _send_direct(self, p, datagram):
         if p.addr:
             self._sendto(datagram, p.addr)
-        if not p.direct_rx:                                  # still punching: also try the other known addresses
+        if p.direct_rx and self.p2p_only and p.cands:
+            # Retry known routes after silence, without duplicating every game packet.
+            now = time.perf_counter()
+            if now - p.direct_rx < 1.0 or now - p.last_probe < 0.5:
+                return
+            p.last_probe = now
+        elif p.direct_rx:
+            return
+        if p.cands:
             for c in p.cands:
                 if c != p.addr:
                     self._sendto(datagram, c)
 
     def _send_relay(self, datagram):
-        self._send_udp(netlink.wrap(self.relay_token, datagram), self.relay_addr)
+        self._sendto(netlink.wrap(self.relay_token, datagram), self.relay_addr)
 
     def _tx(self, p, datagram):
         """Send to a peer. LAN / VPN (no relay): straight to its address, as before. Online: straight while packets keep
@@ -263,11 +334,11 @@ class Node:
             if p.addr:
                 self._sendto(datagram, p.addr)
             return
-        if self.quic is not None:
-            if self.quic.ready:
-                self._sendto(datagram, self.quic.address)
-            else:
-                self._send_direct(p, datagram)
+        if self.route:
+            if self.route.target:
+                self._sendto(datagram, self.route.target)
+            elif p.relay_rx or time.perf_counter() >= self.route.relay_at:
+                self._send_relay(datagram)
             return
         if self.p2p_only:
             self._send_direct(p, datagram)
@@ -293,11 +364,10 @@ class Node:
         t = time.perf_counter()
         if t - self.last_keep >= 3.0:
             self.last_keep = t
-            self._send_udp(netlink.keepalive(self.relay_token), self.relay_addr)
+            self._sendto(netlink.keepalive(self.relay_token), self.relay_addr)
 
-    def _known_ip(self, peer, addr):
-        if self.quic is not None and addr == self.quic.address:
-            return True
+    @staticmethod
+    def _known_ip(peer, addr):
         ips = {c[0] for c in peer.cands}
         if peer.addr:
             ips.add(peer.addr[0])
@@ -313,13 +383,17 @@ class Node:
         p.cands = [tuple(c) for c in cands]
         p.strict = True
         p.t0 = time.perf_counter()
+        if self.koth_auto:
+            self.route = HillRoute(p, self.koth_auto)
         return p
 
     def path_summary(self):
         """'direct', 'relay' or 'connecting' (online mode): how the packets of the peers are travelling right now."""
-        if self.relay is None and self.quic is None and not self.p2p_only:
+        if self.relay is None and not self.p2p_only:
             return 'direct'
         now = time.perf_counter()
+        if self.route:
+            return self.route.path(next(iter(self.peers.values())))
         state = 'direct' if self.peers else 'connecting'
         for p in self.peers.values():
             if p.direct_rx and now - p.direct_rx < 2.0:
@@ -372,22 +446,19 @@ class Node:
                 continue
             except OSError:
                 break
-            if self.quic is None:
-                yield data, addr
-            elif addr != self.relay_addr:
-                for packet in self.quic.receive(data, addr, self._send_udp):
-                    if self.quic.local and self.is_host and not self.peers:
-                        self.add_expected_peer(2, 1, addr)
-                    yield packet
+            yield data, addr
 
     def _recv(self):
         for data, addr in self._incoming():
             via_relay = False
-            if self.quic is None and data[:4] == netlink.MAGIC:                    # online: something from the server
+            if data[:4] == netlink.MAGIC:                    # online: something from the server
                 if self.p2p_only or addr != self.relay_addr or data[4:5] != b'D':
                     continue                                 # (an old WHOAMI answer, a stranger ...)
                 via_relay, data = True, data[5:]
             if self.relay_only and not via_relay:
+                continue
+            if self.route and not via_relay and data[:4] in (b'KHP1', b'KHA1'):
+                self.route.receive(self, next(iter(self.peers.values())), data, addr)
                 continue
             if data[:4] == b'RST1':
                 if self.restart is not None:
@@ -437,6 +508,9 @@ class Node:
             elif peer.strict and not self._known_ip(peer, addr):
                 continue                                     # online: not from the player we expect
             else:
+                # Keep the advertised endpoint even when the LAN route wins.
+                if self.p2p_only and not peer.direct_rx and peer.addr and peer.addr[1] and peer.addr not in peer.cands:
+                    peer.cands.append(peer.addr)
                 peer.addr, peer.direct_rx = addr, now_t      # follows the peer if its NAT port changed
             self._clock(peer, m)
             if m['kind'] == wire.DATA:
@@ -709,11 +783,9 @@ class Node:
                 hashes = sorted(got.items())
             if not blocks and not hashes and (now - p.last_tx) & 0xFFFFFFFF < 30:
                 continue
-            max_size = self.quic.max_payload if self.quic is not None else wire.MAX_DATA
             pkt = wire.data(self.member, self.session, p.seq, now, frame=self.cap_next,
                             hash_ack=self.hash_need.get(p.member, 0), acks=[self.need.get(s, 0) for s in range(wire.SLOTS)],
-                            blocks=blocks, hashes=hashes, echo=p.last_t, hold=(now - p.last_rx) & 0xFFFFFFFF,
-                            max_size=max_size)
+                            blocks=blocks, hashes=hashes, echo=p.last_t, hold=(now - p.last_rx) & 0xFFFFFFFF)
             p.seq += 1
             p.last_tx = now
             self._tx(p, pkt)
@@ -732,8 +804,8 @@ class Node:
         """Call in a loop (every 1-2 ms)."""
         self._keepalive()
         self._recv()
-        if self.quic is not None:
-            self.quic.tick(self._send_udp)
+        if self.route:
+            self.route.tick(self, next(iter(self.peers.values())))
         if self.score_challenge:
             self._request_score_round()
         self._send_hello()                                  # until every peer answered with DATA
@@ -772,13 +844,17 @@ class Node:
         node = Node(core, self.member, self.slot, 0, self.active, delay=self.delay, tag=self.tag,
                     name=self.name, host=None if self.is_host else old_peers[0].addr,
                     first_capture=self.first_capture, sock=self.sock, relay=self.relay,
-                    relay_only=self.relay_only, p2p_only=self.p2p_only, epoch=nonce.hex(), roster_locked=True, quic=self.quic)
+                    relay_only=self.relay_only, p2p_only=self.p2p_only, koth_auto=self.koth_auto, epoch=nonce.hex(), roster_locked=True)
         node.desync_stop, node.sel_sync = self.desync_stop, self.sel_sync
         node.tick_barrier, node.watch_log = self.tick_barrier, self.watch_log
         for peer in old_peers:
             node.add_expected_peer(peer.member, peer.slot, peer.addr, peer.cands)
             current = node.peers[peer.member]
             current.direct_rx, current.relay_rx = peer.direct_rx, peer.relay_rx
+        if self.route:
+            from copy import copy
+            node.route = copy(self.route)
+            node.route.pending = {}
         return node
 
     def close(self, reason=wire.BYE_DONE):

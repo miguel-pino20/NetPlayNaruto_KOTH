@@ -57,11 +57,11 @@ def hello(member, session, seq, t_send, *, delay, tag, name='', slot=None, echo=
         delay, tag.ljust(8, b'\0'), name.encode('utf-8')[:16].ljust(16, b'\0'), NO_SLOT if slot is None else slot)
 
 
-def data(member, session, seq, t_send, *, frame, hash_ack, acks, blocks=(), hashes=(), echo=0, hold=0, max_size=MAX_DATA):
+def data(member, session, seq, t_send, *, frame, hash_ack, acks, blocks=(), hashes=(), echo=0, hold=0):
     """blocks: [(slot, first_frame, [(raw8, aux), ...])]; hashes: [(frame, hash), ...]."""
     hashes = list(hashes)[:MAX_HASHES]
     blocks = [(s, f, list(items)) for s, f, items in blocks if items]
-    room = (max_size - HEADER.size - DATA_BODY.size - len(blocks) * BLOCK.size - len(hashes) * HASH.size) // ENTRY.size
+    room = (MAX_DATA - HEADER.size - DATA_BODY.size - len(blocks) * BLOCK.size - len(hashes) * HASH.size) // ENTRY.size
     share = room // len(blocks) if blocks else 0
     acks = (list(acks) + [0] * SLOTS)[:SLOTS]
     out = [header(DATA, member, session, seq, t_send, echo, hold),
@@ -73,7 +73,7 @@ def data(member, session, seq, t_send, *, frame, hash_ack, acks, blocks=(), hash
         out += [ENTRY.pack(bytes(raw), aux & 0xFFFFFFFF) for raw, aux in items]
     out += [HASH.pack(f & 0xFFFFFFFF, h & 0xFFFFFFFF) for f, h in hashes]
     datagram = b''.join(out)
-    assert len(datagram) <= max_size
+    assert len(datagram) <= MAX_DATA
     return datagram
 
 

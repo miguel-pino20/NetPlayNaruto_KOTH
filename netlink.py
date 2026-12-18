@@ -3,6 +3,7 @@
 Stdlib only. Used by netplay.py (host / guest --server) and by the launcher (room list).
 """
 from __future__ import annotations
+from ipaddress import IPv4Address, IPv4Network
 
 import hashlib
 import http.client
@@ -13,7 +14,6 @@ import ssl
 import threading
 import time
 from urllib.parse import quote, urlencode
-from ipaddress import IPv4Address, IPv4Network
 
 MAGIC = b"UN5\xfe"
 DEFAULT_PORT = 47500
@@ -22,38 +22,11 @@ DEFAULT_API_URL = 'https://un5netplay.duckdns.org'
 UN6_ORIGINAL_STATE_TAG = '613a17e2973ea6a8'
 UN6_ORIGINAL_SYMBOLS_TAG = 'e785298325987dad'
 P2P_ROOM_PREFIX = 'P2P-'
-QUIC_ROOM_PREFIX = 'QUIC-'
-QUIC_TOURNEY_URL = 'https://narutimateonline.servegame.com'
-QUIC_SERVER = '207.180.228.141:47605'
-
-
-def quic_room_api(default_url, timeout=8.0):
-    tourney = os.environ.get('UN5_QUIC_TOURNEY_URL', '').strip() or QUIC_TOURNEY_URL
-    return Api(tourney, timeout=timeout, prefix='/api/netplay/quic')
-
-
-QUIC_LOCAL_NETWORKS = tuple(map(IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
-
-
-def parse_quic_local_invite(invite):
-    address, _, key = invite.strip().partition('@')
-    try:
-        ip = IPv4Address(address)
-        if not any(ip in network for network in QUIC_LOCAL_NETWORKS):
-            raise ValueError
-        if len(key) != 32 or len(bytes.fromhex(key)) != 16:
-            raise ValueError
-    except ValueError:
-        raise ValueError('Invitación QUIC local inválida.') from None
-    return str(ip), key.lower()
+NAT_PROBE_SERVER = '207.180.228.141:47605'
 
 
 def is_p2p_room(room):
     return str(room.get('nick', '')).startswith(('P2P-S-', 'P2P-V-', 'P2P-U-'))
-
-
-def is_quic_room(room):
-    return str(room.get('nick', '')).startswith(QUIC_ROOM_PREFIX)
 
 
 def default_file(api_url, game, kind, metadata):
@@ -195,6 +168,27 @@ def keepalive(token):
     return MAGIC + b"K" + token
 
 
+def via_zerotier(local, endpoint):
+    """Only use a remote private address if the OS routes it via the configured ZeroTier IP."""
+    if not local or local == '0.0.0.0':
+        return False
+    try:
+        ip = IPv4Address(endpoint[0])
+        if (not ip.is_private or ip.is_reserved or ip.is_loopback or ip.is_link_local
+                or ip.is_unspecified or str(ip) == local or not 0 < endpoint[1] <= 65535):
+            return False
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(endpoint)
+            return probe.getsockname()[0] == local
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def peer_candidates(peer, public_ip, local_zt=None):
+    same_lan = peer['addr'][0] == public_ip
+    return [tuple(c) for c in peer.get('lan', []) if same_lan or via_zerotier(local_zt, tuple(c))]
+
+
 def lan_candidates(port):
     """Private IPv4 addresses of this PC (ip, port): a player in the same home network can be reached directly."""
     ips = []
@@ -238,11 +232,10 @@ class _Progress:
 
 
 class Api:
-    def __init__(self, server, timeout=8.0, prefix=""):
+    def __init__(self, server, timeout=8.0):
         self.https = str(server or "").strip().lower().startswith("https://")
         self.host, self.port = parse_server(server, 443 if self.https else DEFAULT_PORT)
         self.timeout = timeout
-        self.prefix = prefix
 
     def _conn(self, timeout=None):
         if self.https:
@@ -250,14 +243,11 @@ class Api:
                                                context=ssl_context(self.host, self.port))
         return http.client.HTTPConnection(self.host, self.port, timeout=timeout or self.timeout)
 
-    def _req(self, method, path, body=None, headers=None):
+    def _req(self, method, path, body=None):
         conn = self._conn()
         try:
             data = json.dumps(body).encode("utf-8") if body is not None else None
-            headers = dict(headers or {})
-            if data is not None:
-                headers["Content-Type"] = "application/json"
-            conn.request(method, self.prefix + path, body=data, headers=headers)
+            conn.request(method, path, body=data, headers={"Content-Type": "application/json"} if data else {})
             resp = conn.getresponse()
             raw = resp.read()
         except (OSError, http.client.HTTPException) as error:
@@ -279,31 +269,18 @@ class Api:
     def get_room(self, room_id):
         return self._req("GET", f"/rooms/{quote(room_id)}")
 
-    def create_room(self, nick, delay, tag, sym, addr, lan, *, proof=None):
-        body = dict(nick=nick, delay=delay, tag=tag, sym=sym, addr=list(addr), lan=lan)
-        if proof is not None:
-            body['proof'] = proof
-        return self._req("POST", "/rooms", body)
+    def create_room(self, nick, delay, tag, sym, addr, lan):
+        return self._req("POST", "/rooms", dict(nick=nick, delay=delay, tag=tag, sym=sym, addr=list(addr), lan=lan))
 
     def poll(self, room_id, token, status):
-        return self._room_request("GET", f"/rooms/{quote(room_id)}/poll", token, status=status)
+        query = urlencode(dict(token=token, status=status))
+        return self._req("GET", f"/rooms/{quote(room_id)}/poll?{query}")
 
-    def join_room(self, room_id, nick, addr, lan, *, proof=None):
-        body = dict(nick=nick, addr=list(addr), lan=lan)
-        if proof is not None:
-            body['proof'] = proof
-        return self._req("POST", f"/rooms/{quote(room_id)}/join", body)
+    def join_room(self, room_id, nick, addr, lan):
+        return self._req("POST", f"/rooms/{quote(room_id)}/join", dict(nick=nick, addr=list(addr), lan=lan))
 
     def close_room(self, room_id, token):
-        return self._room_request("DELETE", f"/rooms/{quote(room_id)}", token)
-
-    def _room_request(self, method, path, token, **query):
-        if self.prefix:
-            if query:
-                path += "?" + urlencode(query)
-            return self._req(method, path, headers={"X-UN5-Room-Token": token})
-        query = {"token": token, **query}
-        return self._req(method, path + "?" + urlencode(query))
+        return self._req("DELETE", f"/rooms/{quote(room_id)}?token={quote(token, safe='')}")
 
     # files (content addressed: the name is the first 16 hex digits of the sha256)
     def blob_has(self, tag):
@@ -323,7 +300,7 @@ class Api:
         conn = self._conn(timeout=60)
         try:
             with open(path, "rb") as f:
-                conn.request("PUT", f"/blob/{tag}?token={token}", body=_Progress(f, size, say),
+                conn.request("PUT", f"/blob/{tag}?token={quote(token, safe='')}", body=_Progress(f, size, say),
                              headers={"Content-Length": str(size), "Content-Type": "application/octet-stream"})
                 resp = conn.getresponse()
                 raw = resp.read()
@@ -395,6 +372,7 @@ class RoomPoller:
     def __init__(self, api, room_id, token):
         self.api, self.room_id, self.token = api, room_id, token
         self.status = "waiting"          # set by the caller: 'waiting' until the match runs, then 'playing'
+        self.koth_auto = None
         self.host_ip = ""                # our public ip: a guest with the same one is in our home network
         self.lost = False                # the server forgot the room (restart / timeout)
         self._seen_gen = 0
@@ -428,9 +406,7 @@ class RoomPoller:
         return g
 
     def lan_cands(self, guest):
-        if guest["addr"][0] == self.host_ip:
-            return [tuple(c) for c in guest.get("lan", [])]
-        return []
+        return peer_candidates(guest, self.host_ip, self.koth_auto)
 
     def close(self):
         self._stop.set()

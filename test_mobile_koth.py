@@ -23,6 +23,20 @@ class MobileKothTests(unittest.TestCase):
                          'host': {'address': '10.1.2.3', 'port': 47400, 'spectator_port': 47401, 'delay': 3},
                          'guest': {'address': '10.1.2.4'}, 'spectator_key': 'key', 'transport': 'zerotier'}
 
+    @patch('appdata.load_session', return_value=('mobile-session', {}))
+    @patch('mobile.koth.play', return_value=0)
+    def test_auto_with_no_configured_zerotier(self, play, load_session):
+        config = dict(self.config, address='', koth_transport='auto')
+        host = dict(self.snapshot['host'], relay_room='main-room')
+        for role in ('host', 'guest'):
+            snapshot = dict(self.snapshot, role=role, transport='relay', host=host,
+                            guest=None, spectator_key=None)
+            koth.play_round(config, snapshot, self.state, self.symbols, self.root / 'round.stop')
+            argv = play.call_args.args[0]
+            self.assertEqual(argv[argv.index('--koth-auto') + 1], '0.0.0.0')
+            self.assertIn('--koth-relay', argv)
+            self.assertNotIn('--relay-only', argv)
+
     def test_consecutive_rounds_release_single_emulator_connection(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

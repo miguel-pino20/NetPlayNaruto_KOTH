@@ -8,8 +8,7 @@ version.regex = VERSION = "(.*)"
 version.filename = ../release_info.py
 android.numeric_version = 1026437
 icon.filename = ../appimage/un5-netplay.png
-requirements = python3,kivy==2.3.1,openssl,certifi,pyjnius,aioquic,pyopenssl,service-identity==24.2.0,attrs,pyasn1,pyasn1-modules
-p4a.local_recipes = recipes
+requirements = python3,kivy==2.3.1,openssl,certifi,pyjnius
 p4a.commit = 58d21141f17c889bf8585f5665921d72028f8831
 orientation = portrait
 fullscreen = 0

@@ -36,12 +36,6 @@ if ! "$PYTHON" -c 'import tkinter; from PIL import Image, ImageDraw, ImageTk' >/
     "$PYTHON" -c 'import tkinter; from PIL import Image, ImageDraw, ImageTk'
 fi
 
-if ! "$PYTHON" -c 'from quic_link import QuicLink' >/dev/null 2>&1; then
-    if ! "$PYTHON" -m pip install --quiet --retries 0 --timeout 10 'aioquic==1.3.0'; then
-        echo 'AVISO: QUIC requiere aioquic. Netplay y ZeroTier siguen disponibles.'
-    fi
-fi
-
 echo 'Actualizando certificados TLS (certifi)...'
 if ! "$PYTHON" -m pip install --upgrade --quiet --retries 0 --timeout 10 certifi; then
     echo 'AVISO: No se pudo actualizar certifi. Se continúa con los certificados disponibles.' >&2

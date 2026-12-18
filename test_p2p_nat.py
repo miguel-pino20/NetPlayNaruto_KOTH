@@ -56,7 +56,7 @@ class P2PTests(unittest.TestCase):
                 args, host = play.call_args.args
                 self.assertEqual(host, role == 'host')
                 self.assertTrue(args.p2p_only and args.server)
-                self.assertFalse(args.relay_only or args.quic)
+                self.assertFalse(args.relay_only)
 
     def test_private_session_without_public_room(self):
         config = dict(transport='private-test', role='guest', directory='/private/mobile',
@@ -123,3 +123,27 @@ class P2PTests(unittest.TestCase):
         with patch.object(player, '_incoming', return_value=[(netlink.MAGIC + b'DRST1', player.relay_addr)]):
             player._recv()
         player.restart.receive.assert_not_called()
+
+    def test_recover_advertised_endpoint_after_lan_silence(self):
+        import wire
+        host = node.Node(None, 1, 0, 0, [0, 1], bind='127.0.0.1', p2p_only=True)
+        self.addCleanup(host.sock.close)
+        public, lan = [netlink.open_socket(0, '127.0.0.1') for _ in range(2)]
+        for sock in (public, lan):
+            self.addCleanup(sock.close)
+            sock.settimeout(.2)
+        peer = host.add_expected_peer(2, 1, public.getsockname(), [lan.getsockname()])
+        hello = wire.hello(2, host.session, 1, 1, delay=host.delay, tag=host.tag, slot=1)
+        lan.sendto(hello, host.sock.getsockname())
+        host._recv()
+        self.assertEqual(peer.addr, lan.getsockname())
+        host._tx(peer, b'healthy')
+        peer.direct_rx -= 1.1
+        host._tx(peer, b'retry')
+        host._tx(peer, b'limited')
+        self.assertEqual(public.recv(100), b'retry')
+        public.sendto(hello, host.sock.getsockname())
+        host._recv()
+        self.assertEqual(peer.addr, public.getsockname())
+        host._tx(peer, b'recovered')
+        self.assertEqual(public.recv(100), b'recovered')

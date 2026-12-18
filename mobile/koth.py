@@ -44,7 +44,8 @@ def play_round(config, snapshot, state, symbols, stop):
     ]
     relay = snapshot.get('transport') == 'relay'
     if relay:
-        args += relay_arguments(snapshot, stop.with_name('room.json'))
+        args += relay_arguments(snapshot, stop.with_name('room.json'),
+                                config.get('koth_transport') == 'auto', config['address'])
     else:
         args += ['--server', '']
     if role == 'spectator':
@@ -94,6 +95,8 @@ def run_koth(config, report):
     report('preparing', tr('KOTH · Descargando los archivos de la partida. Vuelve a ARMSX2.'))
     state, symbols = prepare_files(config['directory'], config['game'])
     transport = config.get('koth_transport', 'zerotier')
+    if transport == 'auto':
+        transport = 'relay'
     body = {'address': config['address'], 'port': 47400, 'game': config['game'], 'delay': 3,
             'state_tag': file_tag(state), 'symbols_tag': file_tag(symbols), 'available': False,
             'transport': transport, 'hybrid': True, 'spectators_enabled': True}
@@ -156,10 +159,12 @@ def run_koth(config, report):
                         round_stop.unlink(missing_ok=True)
                         room_file.unlink(missing_ok=True)
                         active = identity
+                        config.pop('koth_path', None)
                         future = worker.submit(play_round, config, snapshot, state, symbols, round_stop)
                     role_label = tr(ROLES.get(role, 'En espera'))
                     detail = (tr('Esperando que Django actualice la ronda.') if blocked and role != 'spectator'
                               else tr('Reproduciendo el combate.') if future and role == 'spectator'
+                              else config['koth_path'] if future and config.get('koth_path')
                               else tr('Conectando con el rival.') if future
                               else snapshot.get('reason', ''))
                     report('playing' if future else 'waiting', f'KOTH · {config["event_name"]} · {role_label}\n{detail}')

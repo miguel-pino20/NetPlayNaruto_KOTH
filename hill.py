@@ -111,10 +111,22 @@ def waiting_reason(snapshot):
     return f'Esperando que el launcher de {player} esté disponible para esta ronda de Rey de la Colina.'
 
 
-def relay_arguments(snapshot, room_file):
+def optional_zerotier(value):
+    """A stale or empty ZeroTier setting must not prevent automatic play."""
+    try:
+        ip = ipaddress.IPv4Address(str(value).strip())
+        if ip.is_private and not (ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified):
+            return str(ip)
+    except ValueError:
+        pass
+    return '0.0.0.0'
+
+
+def relay_arguments(snapshot, room_file, automatic=False, address='0.0.0.0'):
     from netlink import DEFAULT_API_URL, DEFAULT_SERVER
 
-    options = ['--server', DEFAULT_SERVER, '--api-url', DEFAULT_API_URL, '--relay-only', '--koth-relay']
+    options = ['--server', DEFAULT_SERVER, '--api-url', DEFAULT_API_URL, '--koth-relay']
+    options += ['--koth-auto', optional_zerotier(address)] if automatic else ['--relay-only']
     if snapshot['role'] == 'host':
         return options + ['--room-file', str(room_file)]
     return options + ['--room', snapshot['host']['relay_room'], '--bind-port', '0']
@@ -145,7 +157,7 @@ def match_command(args, snapshot, stop_file, room_file=None):
     if args.stop_file:
         command[3:3] = ['--parent-stop-file', str(args.stop_file)]
     if snapshot.get('transport') == 'relay':
-        command += relay_arguments(snapshot, room_file)
+        command += relay_arguments(snapshot, room_file, getattr(args, 'transport', '') == 'auto', args.address)
     elif role == 'host':
         command += ['--server', '', '--bind-address', args.address]
         if (snapshot.get('guest') or {}).get('address'):
@@ -213,6 +225,8 @@ def run(args):
     observe = getattr(args, 'observe', False)
     address = ipaddress.IPv4Address(args.address)
     transport = getattr(args, 'transport', 'zerotier')
+    if transport == 'auto':
+        transport = 'relay'  # Django coordinates a single room while the clients select the UDP path.
     if address.is_loopback or address.is_multicast or (transport == 'zerotier' and not observe and address.is_unspecified):
         raise ValueError('Introduce la IPv4 de ZeroTier de este PC.')
     ticket = os.environ.get('UN5_HILL_TICKET', '').strip()
@@ -320,7 +334,10 @@ def run(args):
                         active_stream = stream_id
                         active_role = snapshot['role']
                         active_transport = selected_transport
-                        print('Iniciando modo espectador.' if active_role == 'spectator' else f"Iniciando combate como {active_role} por {'Netplay' if selected_transport == 'relay' else 'ZeroTier'}.", flush=True)
+                        network = 'Netplay' if selected_transport == 'relay' else 'ZeroTier'
+                        if getattr(args, 'transport', '') == 'auto':
+                            network = 'P2P automático'
+                        print('Iniciando modo espectador.' if active_role == 'spectator' else f"Iniciando combate como {active_role} por {network}.", flush=True)
                         child_env = os.environ.copy()
                         child_env.pop('UN5_HILL_TICKET', None)
                         child_env.pop('UN5_KOTH_RESULT_FILE', None)

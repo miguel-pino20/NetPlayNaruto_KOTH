@@ -245,13 +245,6 @@ class MobileApp(App):
         self.server_box.add_widget(self.rooms_box)
         self.relay_join_button = self.button(self.server_box, 'Conectar como jugador 2', self.start_client)
         self.relay_join_button.disabled = True
-        self.quic_local_box = BoxLayout(orientation='vertical', spacing=dp(10), size_hint_y=None)
-        self.quic_local_box.bind(minimum_height=self.quic_local_box.setter('height'))
-        self.label_in(self.quic_local_box, 'Invitación QUIC local', 14, 30)
-        self.quic_invite = TextInput(multiline=False, size_hint_y=None, height=dp(48))
-        self.quic_local_box.add_widget(self.quic_invite)
-        self.button(self.quic_local_box, 'Prueba QUIC local',
-                    lambda: self.start_session('guest', quic_invite=self.quic_invite.text))
         self.ipv6_box = BoxLayout(orientation='vertical', spacing=dp(8), size_hint_y=None)
         self.ipv6_box.bind(minimum_height=self.ipv6_box.setter('height'))
         self.ipv6_invite = TextInput(hint_text='Invitación IPv6 de P1', multiline=False,
@@ -310,8 +303,10 @@ class MobileApp(App):
         koth.add_widget(self.koth_events_box)
         self.koth_match_label = self.label_in(koth, '', 14, 36)
         self.label_in(koth, 'Red del combate', 14, 40)
-        self.koth_network = Spinner(text='Netplay' if self.prefs.get('koth_transport') == 'relay' else 'ZeroTier',
-                                    values=('ZeroTier', 'Netplay'), size_hint_y=None, height=dp(48))
+        self.koth_modes = {'Auto (P2P → ZeroTier → Netplay)': 'auto', 'ZeroTier': 'zerotier', 'Netplay': 'relay'}
+        selected = self.prefs.get('koth_transport', 'auto')
+        label = next((name for name, key in self.koth_modes.items() if key == selected), next(iter(self.koth_modes)))
+        self.koth_network = Spinner(text=label, values=tuple(self.koth_modes), size_hint_y=None, height=dp(48))
         koth.add_widget(self.koth_network)
         self.koth_start = self.button(koth, 'Iniciar evento casual', self.start_casual)
         self.koth_export = self.button(koth, 'Descargar estado del evento', self.export_koth_state)
@@ -938,17 +933,17 @@ class MobileApp(App):
         self.run_job(nat_check.check, show)
 
     def transport_spinner(self, mode):
-        values = ('Netplay', 'P2P', 'IPv6', 'ZeroTier', 'QUIC')
-        label = {'direct': 'ZeroTier', 'quic': 'QUIC', 'p2p': 'P2P', 'ipv6': 'IPv6'}.get(mode, 'Netplay')
+        values = ('Netplay', 'P2P', 'IPv6', 'ZeroTier')
+        label = {'direct': 'ZeroTier', 'p2p': 'P2P', 'ipv6': 'IPv6'}.get(mode, 'Netplay')
         return Spinner(text=label, values=values,
                        size_hint_y=None, height=dp(48))
 
     @staticmethod
     def transport_mode(spinner):
-        return {'ZeroTier': 'direct', 'QUIC': 'quic', 'P2P': 'p2p', 'IPv6': 'ipv6'}.get(spinner.text, 'server')
+        return {'ZeroTier': 'direct', 'P2P': 'p2p', 'IPv6': 'ipv6'}.get(spinner.text, 'server')
 
     def update_host_button(self, spinner, _):
-        label = 'Crear sala QUIC' if self.transport_mode(spinner) == 'quic' else 'Crear partida como jugador 1'
+        label = 'Crear sala P2P' if self.transport_mode(spinner) == 'p2p' else 'Crear partida como jugador 1'
         if self.transport_mode(spinner) == 'ipv6':
             label = 'Crear y copiar invitación IPv6'
         self.set_text(self.host_button, label)
@@ -991,7 +986,7 @@ class MobileApp(App):
         self.prefs['koth_url'] = self.koth_url
         self.prefs['game'] = self.game.text
         self.prefs['koth_game'] = self.koth_default_game
-        self.prefs['koth_transport'] = 'relay' if self.koth_network.text == 'Netplay' else 'zerotier'
+        self.prefs['koth_transport'] = self.koth_modes[self.koth_network.text]
         self.prefs['overlay'] = self.overlay.active
         self.prefs['transport'] = self.transport_mode(self.host_transport)
         self.prefs['client_transport'] = self.transport_mode(self.client_transport)
@@ -1608,9 +1603,12 @@ class MobileApp(App):
         from koth_client import MembershipStore, enroll
         try:
             url = https_url(self.koth_events_url)
-            transport = 'relay' if self.koth_network.text == 'Netplay' else 'zerotier'
+            transport = self.koth_modes[self.koth_network.text]
             address = '0.0.0.0'
-            if transport == 'zerotier':
+            if transport == 'auto':
+                from hill import optional_zerotier
+                address = optional_zerotier(self.inputs['zt_address'].text)
+            elif transport == 'zerotier':
                 try:
                     address = validate_address(self.inputs['zt_address'].text.strip())
                 except ValueError as error:
@@ -1859,7 +1857,7 @@ class MobileApp(App):
     def start_client(self):
         self.start_session('guest')
 
-    def start_session(self, role, room_ip=None, room_tag=None, *, quic_invite=None, private_code=None):
+    def start_session(self, role, room_ip=None, room_tag=None, *, private_code=None):
         if platform != 'android':
             self.say('El servicio host se inicia desde la APK Android.')
             return
@@ -1903,13 +1901,8 @@ class MobileApp(App):
                 from netlink import test_code
                 private_code = test_code(private_code)
                 transport = 'private-test'
-            quic_key = ''
-            if quic_invite is not None:
-                from netlink import parse_quic_local_invite
-                host_ip, quic_key = parse_quic_local_invite(quic_invite)
-                transport = 'quic-local'
-            room_id = self.selected_room_id if role == 'guest' and transport in ('server', 'p2p', 'quic') else ''
-            if role == 'guest' and transport in ('server', 'p2p', 'quic'):
+            room_id = self.selected_room_id if role == 'guest' and transport in ('server', 'p2p') else ''
+            if role == 'guest' and transport in ('server', 'p2p'):
                 if not room_id:
                     raise ValueError(tr('Selecciona una sala de la lista.'))
                 if transport in ('server', 'p2p') and not self.account.session:
@@ -1920,7 +1913,7 @@ class MobileApp(App):
             return
         config = {'directory': self.user_data_dir, 'game': game, 'pine_slot': slot,
                   'address': address, 'transport': transport, 'role': role, 'host_ip': host_ip, 'room_id': room_id,
-                  'ipv6_invite': ipv6_invite, 'quic_local_key': quic_key, 'test_code': private_code,
+                  'ipv6_invite': ipv6_invite, 'test_code': private_code,
                   'nick': (self.account.account or {}).get('nick') or (('Android P1' if role == 'host' else 'Android P2') if transport != 'direct' else ('Player1' if role == 'host' else 'Player2')),
                   'spectators': self.pvp_spectator_switch.active,
                   'overlay': self.overlay.active, 'announce_zerotier': role == 'host' and transport == 'direct' and bool(address),
@@ -2036,10 +2029,9 @@ class MobileApp(App):
 
     def refresh_rooms(self, automatic=False):
         from nat_check import room_label
-        from netlink import Api, DEFAULT_API_URL, QUIC_ROOM_PREFIX, is_quic_room, quic_room_api, is_p2p_room
+        from netlink import Api, DEFAULT_API_URL, is_p2p_room
         mode = self.transport_mode(self.client_transport)
-        quic = mode == 'quic'
-        api = quic_room_api(DEFAULT_API_URL) if quic else Api(DEFAULT_API_URL)
+        api = Api(DEFAULT_API_URL)
 
         def show(rooms):
             current_mode = self.transport_mode(self.client_transport)
@@ -2048,7 +2040,7 @@ class MobileApp(App):
                     self.refresh_rooms()
                 return
             visible_rooms = [room for room in rooms if room.get('status') in ('waiting', 'playing')
-                             and is_quic_room(room) == quic and is_p2p_room(room) == (mode == 'p2p')][:30]
+                             and is_p2p_room(room) == (mode == 'p2p')][:30]
             if automatic and (self.sections.current != 'play' or self.match_roles.current != 'guest'
                               or self.busy or visible_rooms == getattr(self, '_visible_rooms', None)):
                 return
@@ -2068,8 +2060,6 @@ class MobileApp(App):
                 if mode == 'p2p':
                     host = (room.get('players') or {}).get('host') or {}
                     nick = room_label(room, host.get('nick') or nick, self.language)
-                if quic:
-                    nick = nick.removeprefix(QUIC_ROOM_PREFIX)
                 label = f"{room['id']} · {nick} · {room.get('game', '').upper()}"
                 if mode == 'p2p':
                     label = f"{nick}\n{room['id']} · {room.get('game', '').upper()}"
@@ -2187,8 +2177,6 @@ class MobileApp(App):
             self.transport_container.add_widget(self.direct_box)
 
         else:
-            if self.transport_mode(spinner) == 'quic':
-                self.transport_container.add_widget(self.quic_local_box)
             if self.transport_mode(spinner) == 'p2p':
                 self.transport_container.add_widget(self.test_box)
             self.transport_container.add_widget(self.server_box)

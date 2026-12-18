@@ -29,27 +29,14 @@ el **slot 1 de ARMSX2** antes de jugar.
    (índice PINE 0). En el Infinix de pruebas se instaló por USB. La descarga a la
    carpeta privada de Netplay no lo instala en ARMSX2.
 3. Host P1 crea la partida; Cliente P2 selecciona Directo/ZeroTier e introduce
-   la IP del host, o elige **Netplay** o **QUIC** y selecciona una sala del listado.
-   Netplay exige sesión de Discord en Android. QUIC permite entrar como invitado.
+   la IP del host, o Servidor UN5 y elige una sala del listado. El servidor
+   principal exige autorización de Discord para entrar como cliente.
 4. La app descarga y verifica estado y símbolos privados si faltan o cambiaron.
    Si ya existe una copia válida, la reutiliza. Abre ARMSX2 y pide Reanudar.
 5. Prepara los puertos virtuales como DualShock2 si estaban desconectados,
    carga el slot 1 y valida la firma NetPad antes de conectar.
 6. Para ZeroTier, ambos dispositivos deben estar autorizados en la misma red.
    El cliente introduce la IP ZeroTier del host. El relay principal usa sus salas.
-
-En **QUIC**, ambos jugadores seleccionan el mismo transporte. P1 pulsa **Crear sala
-QUIC** y P2 selecciona esa sala. Android y PC pueden compartir salas QUIC por
-Internet sin VPN. Jellymangel presenta a los jugadores. Si las redes impiden
-una ruta directa, el modo QUIC termina con un error de conexión.
-
-### Prueba QUIC local sin Discord
-
-Conecta el PC y el celular a la misma red Wi-Fi. En el PC, selecciona **QUIC**
-y pulsa **Prueba QUIC local**. Confirma la IPv4 privada del PC y copia la
-invitación que aparece al arrancar. En Android, abre **P2**, selecciona **QUIC**,
-pega la invitación y pulsa **Prueba QUIC local**. Usa el mismo juego y estado
-compartido en ambos equipos. La invitación dura lo que dura la sala.
 
 **Instalación automática pendiente:** las propuestas 0.4.1/0.4.2 fueron rechazadas
 al probar ARMSX2 2.9.3. Descargar y exportar funciona, pero PINE no permite
@@ -90,7 +77,12 @@ Consultar `VALIDATION.md` para los resultados reales y límites de las pruebas.
 - Diagnóstico PINE de solo lectura: estado, ID, CRC y versión; distingue timeout
   al conectar TCP de timeout esperando respuesta a un comando.
 - Configuración privada del puerto, IP local y URL KOTH.
-- Introduce tu IPv4 fija de ZeroTier en **Conexión**. En **KOTH**, actualiza la
+- En **KOTH**, elige **Auto (P2P → ZeroTier → Netplay)** en ambos equipos.
+  El launcher prueba UDP directo, añade ZeroTier a los 3 segundos si está
+  configurado y usa el relay a los 5 segundos si no hay respuesta directa.
+  Para usar ZeroTier como respaldo, introduce su IPv4 en **Conexión**.
+  Para permitir espectadores, ambos deben elegir ZeroTier manualmente.
+- En **KOTH**, actualiza la
   lista y selecciona un evento. Con una sesión Discord verificada puedes inscribirte o recuperar
   tu inscripción sin duplicarla. Si la IP registrada para ese evento cambia,
   Django descuenta un punto hasta un mínimo de cero. Selecciona el mismo juego
@@ -114,8 +106,7 @@ Android; en Linux se sigue usando el launcher de escritorio.
 ## Compilar APK
 
 Requiere JDK compatible, compilador C/C++, make, autoconf, automake, libtool,
-cmake, pkg-config, git, zip/unzip y Rust con `rustup` disponible en PATH para las
-dependencias de QUIC. La primera compilación descarga
+cmake, pkg-config, git, zip/unzip y dependencias. La primera compilación descarga
 SDK/NDK y requiere varios GB. En este equipo las herramientas faltantes se
 prepararon localmente en `.toolchain/`; esa carpeta no se versiona.
 

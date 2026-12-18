@@ -46,6 +46,11 @@ actualizada. En PC, abre **Gestión de NAT** junto a las salas. En Android,
 abre **Ajustes → Gestión de NAT**. Pulsa **Comprobar NAT** antes de jugar y
 repite la prueba si cambias entre Wi-Fi y datos móviles.
 
+En PC y Android, si pasa un segundo sin recibir paquetes del rival, P2P
+vuelve a probar las direcciones conocidas hasta dos veces por segundo.
+Cuando recibe una respuesta válida, vuelve a usar una sola ruta. Esto
+requiere una ruta disponible y no activa el relay.
+
 El diagnóstico compara el puerto y la IPv4 que observan los dos servidores
 UDP de UN5 usando el mismo socket local (47400). El invitado utiliza un puerto
 automático en la partida. La consulta UPnP solo busca un router y no cambia
@@ -131,18 +136,6 @@ Al abrirlo también ejecuta PCSX2, que debe estar instalado mediante Flatpak
 Para construirlo: `python3 appimage/build_appimage.py`.
 Consulta [las instrucciones de AppImage](appimage/README.md) para distribuirlo y usarlo.
 
-## PvP por QUIC por Internet
-
-Ambos jugadores seleccionan **QUIC**. P1 crea la sala y P2 la elige desde PC o
-Android. Tourney lista las salas y Jellymangel verifica por UDP la dirección
-pública de cada jugador. Esto permite registrar redes móviles aunque HTTPS
-y UDP salgan por IP públicas distintas. Las salas QUIC funcionan sin VPN ni
-Discord.
-
-Jellymangel presenta a los jugadores y la partida usa únicamente una ruta
-directa. El registro indica `connection: QUIC directo` al establecerla. Si las
-redes impiden esa ruta, el intento termina con un error de conexión.
-
 ## Partida de dos jugadores por ZeroTier
 
 Ambos equipos deben estar autorizados en la misma red ZeroTier y tener PCSX2
@@ -173,10 +166,21 @@ asigna P1/P2 según sus cuentas de Discord.
 
 ## Rey de la Colina con Django
 
-Django coordina los turnos. Cada participante elige **ZeroTier** o **Netplay**
-al conectar. Si ambos eligen ZeroTier, el combate usa UDP directo. Si alguno
-elige Netplay, ambos usan el relay del servidor principal. Django repite la
-selección con cada pareja. Netplay funciona sin una IPv4 de ZeroTier.
+Django coordina los turnos. Para que el launcher elija la ruta en cada ronda,
+ambos jugadores deben seleccionar **Auto (P2P → ZeroTier → Netplay)** en PC
+o Android. Se conserva la sala del servidor principal durante el combate.
+
+- Primero se comprueba el enlace UDP directo en ambos sentidos.
+- A los 3 segundos se prueba también ZeroTier si ambos configuraron su IPv4
+  privada, la sala comparte la dirección del rival y la red está activa.
+- A los 5 segundos se usa el relay de Netplay si ninguna ruta directa responde.
+  Si la ruta activa deja de responder durante 2 segundos, el launcher usa
+  el relay mientras vuelve a probar las direcciones conocidas.
+
+Auto requiere acceso al servidor principal incluso cuando el combate usa P2P.
+Si un jugador usa Auto y el otro un modo manual, la pareja usa el relay.
+Para habilitar espectadores, ambos deben seleccionar **ZeroTier** manualmente.
+El servidor actual no publica espectadores para salas coordinadas por relay.
 
 Ambos launchers y Django deben admitir la selección de red para usar el relay.
 El servidor principal debe aceptar el estado configurado en el evento. Para UN6,
@@ -216,7 +220,7 @@ Observar no ocupa cupo. El tablero muestra la puntuación registrada por Django.
 3. En **Your Role** selecciona **KOTH**. El panel de salas cambia a una lista de
    eventos de Django. La URL del sitio se puede editar encima de la lista.
    Selecciona el evento y pulsa **JOIN KOTH** (también puedes hacer doble clic).
-4. Confirma tu nombre y selecciona **ZeroTier** o **Netplay**. Si eliges ZeroTier,
+4. Confirma tu nombre y selecciona **Auto**, **ZeroTier** o **Netplay**. Si eliges ZeroTier,
    configura tu IPv4 de esa red.
    Si tienes la sesión de Discord del launcher activa,
    Django la verifica con el servidor principal y vincula la inscripción a tu

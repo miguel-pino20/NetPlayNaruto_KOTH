@@ -77,7 +77,7 @@ class Report:
                  'lan': pick('solo local', 'local only', 'apenas local')}.get(
                      self.ipv6, pick('sin ruta detectada', 'no route detected', 'sem rota detectada'))
         return '\n'.join([advice[self.result], f'IPv6   {route}', f'UDP local   {self.local or "—"}:{self.port}',
-                          f'UDP UN5   {masked(self.primary)}', f'UDP QUIC   {masked(self.secondary)}',
+                          f'UDP UN5   {masked(self.primary)}', f'UDP NAT    {masked(self.secondary)}',
                           f'UPnP   {upnp}    ·    CGNAT   {cgnat}',
                           pick('Solo una prueba con el rival confirma el enlace. Repite si cambias de red.',
                                'Only a peer test confirms connectivity. Retest after switching networks.',
@@ -93,8 +93,8 @@ def observe(sock, server, *, proof=False, tries=2):
 
 
 def room_nick(sock, primary, nick):
-    """Publish only the mapping estimate, using the room name convention of QUIC."""
-    secondary = observe(sock, netlink.QUIC_SERVER, proof=True, tries=1)
+    """Publish only the mapping estimate in the room name."""
+    secondary = observe(sock, netlink.NAT_PROBE_SERVER, proof=True, tries=1)
     code = 'U' if not secondary else 'S' if primary == secondary else 'V'
     return f'{netlink.P2P_ROOM_PREFIX}{code}-{nick[:9]}'
 
@@ -122,7 +122,7 @@ def check():
         except (OSError, netlink.ServerError):
             pass
         primary = observe(sock, netlink.DEFAULT_SERVER)
-        secondary = observe(sock, netlink.QUIC_SERVER, proof=True)
+        secondary = observe(sock, netlink.NAT_PROBE_SERVER, proof=True)
         port = sock.getsockname()[1]
     route = 'global' if ipv6_link.public_address() else 'lan' if next(ipv6_link.interfaces(), None) else ''
     return Report(local, port, primary, secondary, _gateway_seen(), route)
