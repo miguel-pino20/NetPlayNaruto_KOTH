@@ -165,6 +165,7 @@ class Launcher(tk.Tk):
         self.dialog = None
         self.console_window = None
         self.game = "un5"                                 # jogo detectado pelo CRC (ver _pick_game)
+        self._emulator = None
         self._boot_cancel = None
         self._after_sync = None                           # o que fazer quando o download do save padrao terminar
         self._after_allow = None
@@ -879,7 +880,7 @@ class Launcher(tk.Tk):
                 self._options = OptionsMenu(self)
             return "break"
         if key == "social":
-            if self._home_nav.winfo_ismapped() and self.players_panel.players:
+            if self.players_panel.winfo_ismapped() and self.players_panel.players:
                 self.players_panel.navigate("left" if self.players_panel.focused else "right")
             return "break"
         if key == "refresh":
@@ -925,6 +926,11 @@ class Launcher(tk.Tk):
             return "break"
         if not self._home_nav.winfo_ismapped():
             if self.play_view_open and self.section.get() == "casual":
+                panel = self.players_panel
+                if panel.winfo_ismapped() and panel.players and (
+                        panel.focused or (key == "right" and self.battle_step == "connection")):
+                    panel.navigate(key)
+                    return "break"
                 if not (self.backend.running or self._after_sync or self._after_allow):
                     self._navigate_battle(key)
             elif self.play_view_open and self.section.get() == "koth":
@@ -1147,7 +1153,7 @@ class Launcher(tk.Tk):
     def _sync_navigation(self):
         back_only = bool(self.profile_view and self.profile_view.public and not self.profile_view.favorites())
         in_view = bool(self.profile_view or self.play_view_open or self.extra_view or self.store_view)
-        self._controls.show(self._controls.layout, back_only, bool(not in_view and self.backend.session))
+        self._controls.show(self._controls.layout, back_only)
         if in_view:
             self._home_nav.pack_forget()
             views = self.close_play_btn.master.pack_slaves()
@@ -2241,8 +2247,13 @@ class Launcher(tk.Tk):
                                command=lambda k=key, fn=command: fn(k))
             button.pack(fill="x", pady=1)
             self.battle_buttons[key] = button
+        auto = tk.Button(self.battle_actions, image=self._spacer, compound="left", anchor="w",
+                         bg=BG, fg=TEXT, activebackground=ACCENT, activeforeground=ON_ACCENT,
+                         bd=0, highlightthickness=0, cursor="hand2", padx=14, pady=5,
+                         font=("Segoe UI", 10, "bold"), command=self._toggle_auto_boot)
+        auto.pack(fill="x", pady=(4, 1))
+        self.battle_buttons["auto"] = auto
         self._point_battle()
-        self._boot_row(self.battle_actions)
 
         self.mode_box = tk.Frame(self.match_details, bg=PANEL)
         self.mode_box.pack(fill="x")
@@ -2507,7 +2518,12 @@ class Launcher(tk.Tk):
         button.pack(pady=(0, 18))
 
     def _battle_step(self, step):
+        if self.battle_step == "rooms" and step != "rooms":
+            self.focus_set()
         self.battle_step = step
+        if self.play_view_open:
+            self.players_panel.leave()
+            self.players_panel.sync()
         self.transport_expanded = step != "connection"
         if step != "rooms":
             self.rooms_tree.selection_remove(*self.rooms_tree.selection())
@@ -2554,6 +2570,7 @@ class Launcher(tk.Tk):
             active = step in ("action", "rooms") and key == self.v["pvp_game"].get()
             buttons[key].configure(fg=ACCENT_HI if active else TEXT)
 
+        self._show_auto_boot()
         self._reveal_match_button(buttons[cursor])
 
     def _reveal_match_button(self, target):
@@ -2589,7 +2606,7 @@ class Launcher(tk.Tk):
             return
         if key in ("up", "down"):
             choices = {"connection": tuple(self.transport_buttons), "game": ("UN5", "UN6"),
-                       "action": ("create", "search")}[step]
+                       "action": ("create", "search", "auto")}[step]
             attr = {"connection": "transport_cursor", "game": "game_cursor", "action": "action_cursor"}[step]
             index = choices.index(getattr(self, attr)) + (1 if key == "down" else -1)
             setattr(self, attr, choices[index % len(choices)])
@@ -2880,33 +2897,114 @@ class Launcher(tk.Tk):
         self.game = game
         return True
 
-    def _boot_row(self, parent):
-        boot_row = tk.Frame(parent, bg=PANEL)
-        boot_row.pack(fill="x", pady=(5, 0))
-        tk.Checkbutton(boot_row, text=tr("boot.auto"), variable=self.v["auto_pcsx2"], anchor="w",
-                       bg=PANEL, fg=TEXT, selectcolor=BG, activebackground=PANEL, activeforeground=ACCENT,
-                       command=self._save_boot_options).pack(side="left")
-        PillButton(boot_row, text=tr("boot.paths"), style="Small.TButton",
-                   command=self._boot_settings).pack(side="right")
-        return boot_row
+    def _show_auto_boot(self):
+        checked = "☑" if self.v["auto_pcsx2"].get() else "☐"
+        self.battle_buttons["auto"].configure(text=f"{checked}  {tr('boot.auto')}")
+
+    def _toggle_auto_boot(self):
+        self.action_cursor = "auto"
+        if self.battle_step == "rooms":
+            self._battle_step("action")
+        auto = self.v["auto_pcsx2"]
+        auto.set(not auto.get())
+        self._point_battle()
+        self._save_boot_options()
+        if auto.get():
+            game = self.v["pvp_game"].get().lower()
+            def checked(command, error):
+                if (error and auto.get() and self.play_view_open and self.section.get() == "casual"
+                        and not self._options and not self._other_grab() and not self._boot_cancel
+                        and not self.backend.running and self.v["pvp_game"].get().lower() == game):
+                    self._boot_settings(self.focus_set, required=game, reason=error)
+            cfg = self.raw()
+            self._window_task(self.battle_actions, lambda: core.pcsx2_command(cfg, game), checked)
 
     def _save_boot_options(self):
         core.save_config({**self.raw(), "ignore_desync": False})
 
-    def _boot_settings(self):
+    def _boot_settings(self, restore, *, required=None, reason=None, resume=None):
         window = tk.Toplevel(self, bg=PANEL, padx=18, pady=16)
         window.title(tr("boot.paths"))
         window.transient(self)
         window.columnconfigure(1, weight=1)
         fields = {}
 
+        controls = []
+        browser = tk.Frame(window, bg=PANEL)
+        folder = tk.Label(browser, bg=PANEL, fg=TEXT, wraplength=490)
+        folder.pack(fill="x")
+        files = tk.Listbox(browser, height=11, bg=BG, fg=TEXT, selectbackground=ACCENT,
+                           selectforeground=ON_ACCENT, exportselection=False, activestyle="none")
+        PillButton(browser, text=tr("boot.cancel"), command=lambda: window.navigate("back")).pack(side="bottom")
+        files.bind("<Tab>", lambda e: "break")
+        files.bind("<Shift-Tab>", lambda e: "break")
+        scroll = ttk.Scrollbar(browser, command=files.yview)
+        files.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        files.pack(fill="both", expand=True)
+
         def choose(name):
-            path = filedialog.askopenfilename(parent=window, title=tr("boot.paths"),
-                                               filetypes=[("PCSX2", "*.exe" if os.name == "nt" else "*"),
-                                                          ("*", "*")] if name == "pcsx2_exe" else
-                                               [("PS2", "*.iso *.chd *.bin *.cso *.gz *.ISO *.CHD"), ("*", "*")])
-            if path:
-                fields[name].set(path)
+            field = fields[name]
+            start = Path(field.get()).expanduser().parent if field.get() else Path.home()
+            previous = window.focus_get()
+
+            def finish():
+                browser.grid_remove()
+                window.navigate = form_navigation
+                (previous or controls[0]).focus_set()
+
+            def show(directory):
+                try:
+                    entries = sorted(directory.iterdir(), key=lambda f: (not f.is_dir(), f.name.casefold()))
+                except OSError as exc:
+                    folder.configure(text=str(exc), fg=RED)
+                    return
+                folder.configure(text=str(directory), fg=TEXT)
+                paths = [directory.parent, *entries]
+                if os.name == "nt" and directory.parent == directory:
+                    paths = [Path(f"{letter}:/") for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                             if Path(f"{letter}:/").is_dir()] + entries
+                files.delete(0, "end")
+                for path in paths:
+                    label = ".." if path == directory.parent and directory != directory.parent else path.name or str(path)
+                    files.insert("end", ("[ " + label + " ]") if path.is_dir() else label)
+
+                def navigate(key):
+                    index = files.curselection()[0] if files.curselection() else 0
+                    if key == "back":
+                        finish()
+                    elif key == "accept":
+                        path = paths[index]
+                        if path.is_dir():
+                            show(path)
+                        else:
+                            field.set(str(path))
+                            finish()
+                    elif key in ("up", "down", "left", "right"):
+                        delta = {"up": -1, "down": 1, "left": -10, "right": 10}[key]
+                        point(max(0, min(len(paths)-1, index + delta)))
+                    return "break"
+
+                def point(index):
+                    files.selection_clear(0, "end")
+                    files.selection_set(index)
+                    files.activate(index)
+                    files.see(index)
+
+                window.navigate = navigate
+                point(0)
+                files.focus_set()
+
+            browser.grid(row=0, column=0, columnspan=4, rowspan=5, sticky="nsew")
+            browser.lift()
+            show(start if start.is_dir() else Path.home())
+            if window.navigate is form_navigation:
+                finish()
+
+        for sym, key in (("Return", "accept"), ("Escape", "back"), ("Up", "up"), ("Down", "down"),
+                         ("Left", "left"), ("Right", "right")):
+            files.bind("<" + sym + ">", lambda e, k=key: window.navigate(k))
+        files.bind("<Double-Button-1>", lambda e: window.navigate("accept"))
 
         for row, (name, label) in enumerate((("pcsx2_exe", "PCSX2"), ("disc_un5", "UN5"), ("disc_un6", "UN6"))):
             fields[name] = tk.StringVar(window, value=self.v[name].get())
@@ -2914,54 +3012,115 @@ class Launcher(tk.Tk):
             entry = ttk.Entry(window, width=56, textvariable=fields[name])
             entry.grid(row=row, column=1, sticky="ew", pady=4)
             entry.xview_moveto(1)
-            ttk.Button(window, text="…", width=4, command=lambda k=name: choose(k)).grid(row=row, column=2, padx=6)
-        tk.Label(window, bg=PANEL, fg=MUTED, text=tr("boot.hint"), wraplength=520,
-                 justify="left").grid(row=3, columnspan=3, sticky="w", pady=10)
+            browse = PillButton(window, text="…", style="Small.TButton", command=lambda k=name: choose(k))
+            browse.grid(row=row, column=2, padx=6)
+            clear = PillButton(window, text="×", style="Small.TButton", command=lambda f=fields[name]: f.set(""))
+            clear.grid(row=row, column=3)
+            controls.extend((entry, browse, clear))
+        hint = tk.Label(window, bg=PANEL, fg=MUTED, text=tr("boot.hint"), wraplength=520,
+                 justify="left")
+        hint.grid(row=3, columnspan=3, sticky="w", pady=10)
+
+        saved = False
+        if reason:
+            hint.configure(text=reason, fg=ACCENT)
 
         def save():
+            nonlocal saved
             for name, field in fields.items():
                 path = field.get().strip()
                 if path and not Path(path).expanduser().is_file():
-                    messagebox.showerror("PCSX2", tr("boot.invalid", path=path), parent=window)
+                    hint.configure(text=tr("boot.invalid", path=path), fg=RED)
+                    controls[3 * list(fields).index(name)].focus_set()
                     return
+            if required and not fields["disc_" + required].get().strip():
+                hint.configure(text=tr("boot.disc_missing", game=required.upper()), fg=RED)
+                controls[3 * list(fields).index("disc_" + required)].focus_set()
+                return
             for name, field in fields.items():
                 self.v[name].set(field.get().strip())
             self._save_boot_options()
+            saved = True
             window.destroy()
 
-        ttk.Button(window, text=tr("boot.save"), command=save).grid(row=4, columnspan=3, sticky="e")
-        window.bind("<Escape>", lambda e: window.destroy())
-        window.grab_set()
-        self.wait_window(window)
+        save_button = PillButton(window, text=tr("boot.save"), command=save)
+        save_button.grid(row=4, columnspan=3, sticky="e")
+        controls.append(save_button)
+        self.control_form(window, controls)
+        form_navigation = window.navigate
+        def closed(event):
+            if event.widget == window:
+                self.after_idle(resume if saved and resume else restore)
+        window.bind("<Destroy>", closed, add="+")
 
     def _boot_before_match(self, game, continue_match):
         cfg = self.raw()
         section = self.section.get()
-        cancelled = self._boot_cancel = threading.Event()
+        self._close_emulator()
+        session = self._emulator = core.EmulatorSession()
+        self._boot_cancel = session.cancelled
         dialog = tk.Toplevel(self, bg=PANEL, padx=22, pady=16)
         dialog.title("PCSX2")
         dialog.transient(self)
         tk.Label(dialog, bg=PANEL, fg=TEXT, text=tr("boot.wait", game=game.upper())).pack(pady=8)
 
         def cancel():
-            cancelled.set()
+            if self._emulator is session:
+                self._close_emulator()
             self._boot_cancel = None
             dialog.destroy()
 
+        def work():
+            try:
+                return core.ensure_pcsx2(cfg, game, session.cancelled, session=session)
+            except ValueError as exc:
+                return exc
+
         def ready(result, error):
-            cancel()
-            if error:
-                messagebox.showerror("PCSX2", error, parent=self)
+            if result != game or not self.play_view_open or self.section.get() != section:
+                cancel()
+                if isinstance(result, ValueError):
+                    self._boot_settings(self.focus_set, required=game, reason=str(result),
+                                        resume=lambda: self._boot_before_match(game, continue_match))
+                elif error:
+                    self._options = ActionPrompt(self, error, [])
                 return
-            if result == game and self.play_view_open and self.section.get() == section:
-                self.game = game
-                continue_match()
+            self._boot_cancel = None
+            dialog.destroy()
+            self.game = game
+            self.after(250, self._watch_emulator, session)
+            continue_match()
 
         dialog.protocol("WM_DELETE_WINDOW", cancel)
+        button = PillButton(dialog, text=tr("boot.cancel"), command=cancel)
+        button.pack()
+        self.control_form(dialog, [button])
+        dialog.navigate = lambda key: cancel() if key in ("back", "accept") else None
         dialog.bind("<Escape>", lambda e: cancel())
-        ttk.Button(dialog, text=tr("boot.cancel"), command=cancel).pack()
-        dialog.grab_set()
-        self._window_task(dialog, lambda: core.ensure_pcsx2(cfg, game, cancelled), ready)
+        button.bind("<Escape>", lambda e: cancel() or "break")
+        self._window_task(dialog, work, ready)
+
+    def _close_emulator(self):
+        session, self._emulator = self._emulator, None
+        if session:
+            try:
+                session.close()
+            except OSError as exc:
+                self._log(str(exc), "error")
+
+    def _watch_emulator(self, session):
+        if self._emulator is not session:
+            return
+        if self.backend.running:
+            if session.process is not None and session.process.poll() is not None:
+                self._close_emulator()
+                self._log(tr("boot.closed"), "info")
+                self.stop()
+                return
+        elif not (self._after_sync or self._after_allow or self._koth_pending):
+            self._close_emulator()
+            return
+        self.after(250, self._watch_emulator, session)
 
     def _ensure_state_dir(self) -> bool:
         """A pasta de save do PCSX2 e achada sozinha. So se isso falhar o launcher pergunta (uma vez, fica salva)."""
@@ -3360,6 +3519,13 @@ class Launcher(tk.Tk):
 
     # ================================================================ acoes
     def _spawn(self, args, label, allow_missing_symbols=False, session_env=None, *, cfg=None):
+        session = self._emulator
+        if session and session.process is not None and session.process.poll() is not None:
+            self._close_emulator()
+            self._set_buttons(False)
+            self._set_status("READY", MUTED)
+            self._options = ActionPrompt(self, tr("boot.closed"), [])
+            return
         reserve = (('--p2p-auto' in args or (args[:1] == ['host'] and '--private-test' in args))
                    and self.reserve_p2p_port.get())
         if reserve:
@@ -4216,6 +4382,7 @@ class Launcher(tk.Tk):
             self.backend.publish_default(self.game)
 
     def _on_exit(self, code):
+        self._close_emulator()
         self.profile_cache.clear()
         self.match_connection = ""
         self._log(tr("log.finished", code=code), "success" if code in (0, None) else "error")
@@ -4231,8 +4398,7 @@ class Launcher(tk.Tk):
             self._set_status("READY", MUTED)
 
     def destroy(self):
-        if self._boot_cancel is not None:
-            self._boot_cancel.set()
+        self._close_emulator()
         core.save_config({**self.raw(), "ignore_desync": False})   # o switch de debug nunca e salvo como ON
         self._close_zerotier_rooms()
         if self._menu_pad:

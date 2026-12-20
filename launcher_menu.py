@@ -189,18 +189,22 @@ class ControlHints(tk.Frame):
             if back_only and index == 0:
                 continue
             symbol = (*self.BUTTONS[layout], self.OPTIONS[layout], self.PROFILE[layout], self.SOCIAL[layout])[index]
-            if layout == "keyboard" or index >= 2:
+            if layout == "keyboard" or (index >= 2 and symbol != "△"):
                 badge = tk.Label(self.row, text=symbol, bg=PANEL_2, fg=TEXT, padx=9, pady=3,
                                  highlightthickness=1, highlightbackground=MUTED, font=("Segoe UI", 10, "bold"))
             else:
                 badge = tk.Canvas(self.row, width=30, height=30, bg=BG, highlightthickness=0)
-                color = {"xbox": (GREEN, RED), "playstation": (BLUE, RED)}.get(layout, (TEXT, TEXT))[index]
+                color = GREEN if symbol == "△" else {
+                    "xbox": (GREEN, RED), "playstation": (BLUE, RED)
+                }.get(layout, (TEXT, TEXT))[index]
                 badge.create_oval(2, 2, 28, 28, fill=PANEL_2, outline=color, width=2)
                 if symbol == "×":
                     for y in (10, 20):
                         badge.create_line(10, y, 20, 30-y, fill=color, width=3)
                 elif symbol == "○":
                     badge.create_oval(9, 9, 21, 21, outline=color, width=2)
+                elif symbol == "△":
+                    badge.create_polygon(15, 7, 23, 21, 7, 21, fill="", outline=color, width=2, joinstyle="round")
                 else:
                     badge.create_text(15, 15, text=symbol, fill=color, font=("Segoe UI", -17, "bold"))
             badge.pack(side="left", padx=(16, 7))
@@ -233,6 +237,7 @@ class OptionsMenu(tk.Frame):
             (tr("lang.label").capitalize(), self.languages),
             (tr("zt.settings"), self.zerotier),
             (tr("menu.help"), self.help_menu),
+            ("PCSX2", self.pcsx2),
             (tr("options.exit"), self.confirm_exit),
         ], index, self.close)
 
@@ -260,6 +265,31 @@ class OptionsMenu(tk.Frame):
             self.help_menu(previous)
 
         self.page(tr("help." + topic), [(tr("controls.back"), back)], 0, back)
+
+    def pcsx2(self, index=0):
+        auto = self.app.v["auto_pcsx2"]
+
+        def toggle():
+            auto.set(not auto.get())
+            self.app._save_boot_options()
+            self.app._show_auto_boot()
+            self.pcsx2()
+
+        def paths():
+            self.grab_release()
+            def restore():
+                if self.winfo_exists():
+                    self.grab_set()
+                    self.focus_set()
+                    self.pcsx2(1)
+
+            self.app._boot_settings(restore)
+
+        self.page("PCSX2", [
+            (("☑  " if auto.get() else "☐  ") + tr("boot.auto"), toggle),
+            (tr("boot.paths"), paths),
+            (tr("controls.back"), lambda: self.main(4)),
+        ], index, lambda: self.main(4))
 
     def zerotier(self):
         self.close()
@@ -292,9 +322,9 @@ class OptionsMenu(tk.Frame):
 
     def confirm_exit(self):
         self.page(tr("options.confirm"), [
-            (tr("options.cancel"), lambda: self.main(4)),
+            (tr("options.cancel"), lambda: self.main(5)),
             (tr("options.exit"), lambda: self.app.after_idle(self.app.destroy)),
-        ], 0, lambda: self.main(4))
+        ], 0, lambda: self.main(5))
 
     def page(self, title, items, index, back):
         self.title.configure(text=title)

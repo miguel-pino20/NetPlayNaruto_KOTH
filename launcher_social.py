@@ -158,10 +158,18 @@ class PlayerPanel(tk.Frame):
                 self.job = None
             if session:
                 self.poll()
-        if session and self.app._home_nav.winfo_manager():
+        app = self.app
+        battle = (app.play_view_open and app.session_view.winfo_manager()
+                  and app.section.get() == "casual" and app.battle_step != "rooms")
+        visible = bool(session and (app._home_nav.winfo_manager() or battle))
+        app._controls.show(app._controls.layout, social=visible)
+        if visible:
+            if self.players and not self.focused:
+                self.status.configure(text=self.entry_hint())
             self.place(relx=1, x=-22, y=12, anchor="ne", width=324, relheight=.82)
             self.lift()
         else:
+            self.leave()
             self.place_forget()
 
     def poll(self):
@@ -203,7 +211,7 @@ class PlayerPanel(tk.Frame):
     def render(self, rows):
         count = sum(row["status"] != "offline" for row in rows)
         self.title.configure(text=tr("social.players", count=count, total=len(rows)))
-        self.status.configure(text=tr("social.left" if self.focused else "social.right") if rows else tr("social.empty"))
+        self.status.configure(text=(tr("social.left") if self.focused else self.entry_hint()) if rows else tr("social.empty"))
         players = {str(row["id"]): row for row in sorted(rows, key=lambda p: STATES.index(p["status"]))}
         if self.players == players:
             return
@@ -225,12 +233,17 @@ class PlayerPanel(tk.Frame):
             self.tree.selection_set(key)
             self.tree.see(key)
 
+    def entry_hint(self):
+        if self.app.play_view_open and self.app.battle_step != "connection":
+            return tr("controls.social")
+        return tr("social.right")
+
     def leave(self):
         self.focused = False
         self.configure(highlightbackground=BORDER)
         self.tree.selection_remove(*self.tree.selection())
         if self.players:
-            self.status.configure(text=tr("social.right"))
+            self.status.configure(text=self.entry_hint())
 
     def click(self, event):
         key = self.tree.identify_row(event.y)

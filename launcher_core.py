@@ -159,7 +159,46 @@ def _pine_game():
         client.close()
 
 
-def ensure_pcsx2(cfg, game, cancelled, timeout=60):
+class EmulatorSession:
+    """Own only the process started for this match, even if cancelled during Popen."""
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self.process = None
+        self.lock = threading.Lock()
+
+    def attach(self, process):
+        with self.lock:
+            if not self.cancelled.is_set():
+                self.process = process
+                return
+        self._close(process)
+
+    def close(self):
+        with self.lock:
+            self.cancelled.set()
+            process, self.process = self.process, None
+        if process is not None:
+            self._close(process)
+
+    @staticmethod
+    def _close(process):
+        if process.poll() is not None:
+            return
+        try:
+            process.terminate()
+        except ProcessLookupError:
+            return
+
+        def reap():
+            try:
+                process.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        threading.Thread(target=reap, daemon=True).start()
+
+
+def ensure_pcsx2(cfg, game, cancelled, timeout=60, *, session=None):
     """Called off the UI thread. Never stop a user's existing emulator."""
     from pine import PineError
     process = None
@@ -175,6 +214,8 @@ def ensure_pcsx2(cfg, game, cancelled, timeout=60):
                 env.pop(name, None)
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if session is not None:
+            session.attach(process)
     elif state[0] == 2:
         raise RuntimeError(tr("boot.idle"))
     deadline = time.monotonic() + timeout

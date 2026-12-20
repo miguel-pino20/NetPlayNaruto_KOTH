@@ -35,7 +35,6 @@ class KothMenu(tk.Frame):
         self.back = tk.Button(self, command=lambda: self.navigate("back"), anchor="w", bg=BORDER,
                               fg=TEXT, font=("Segoe UI", 10, "bold"), cursor="hand2", bd=0,
                               activebackground=ACCENT, activeforeground=ON_ACCENT, padx=12, pady=6)
-        self.boot = app._boot_row(self.actions)
         self.render()
 
     def _button(self, parent, key, text):
@@ -74,7 +73,7 @@ class KothMenu(tk.Frame):
             for key in ("create", "search", "watch", "code"):
                 self.buttons[key].pack_forget()
             for key in self.options():
-                self.buttons[key].pack(fill="x", before=self.boot, pady=1)
+                self.buttons[key].pack(fill="x", pady=1)
         for key, button in self.buttons.items():
             button.configure(image=self.app._pointer if self.cursor == key else self.app._spacer)
             if key in ("casual", "official"):

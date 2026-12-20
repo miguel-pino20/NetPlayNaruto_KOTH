@@ -79,3 +79,58 @@ class EmulatorBootTests(unittest.TestCase):
             self.assertTrue(loaded["auto_pcsx2"])
             for key, value in self.cfg.items():
                 self.assertEqual(loaded[key], value)
+
+
+class EmulatorSessionTests(unittest.TestCase):
+    def setUp(self):
+        from launcher import Launcher
+        self.app = Launcher.__new__(Launcher)
+        self.app._emulator = self.session = core.EmulatorSession()
+        self.addCleanup(self.session.close)
+        self.app.backend = Mock(running=True)
+        self.app.after = Mock()
+        self.app._log = Mock()
+        self.app.stop_btn = Mock()
+        self.app._after_sync = self.app._after_allow = self.app._koth_pending = None
+
+    def emulator(self):
+        import subprocess
+        import sys
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(process.wait, timeout=3)
+        self.addCleanup(process.terminate)
+        return process
+
+    def test_end_of_connection_closes_only_owned_process(self):
+        owned, other = self.emulator(), self.emulator()
+        self.session.attach(owned)
+        self.app.backend.running = False
+        self.app._after_sync = Mock()
+        self.app._watch_emulator(self.session)
+        self.assertIsNone(owned.poll())
+        self.app._after_sync = None
+        self.app._watch_emulator(self.session)
+        owned.wait(timeout=3)
+        self.assertIsNone(other.poll())
+
+    def test_emulator_exit_stops_connection_once(self):
+        owned = self.emulator()
+        self.session.attach(owned)
+        owned.terminate()
+        owned.wait(timeout=3)
+        self.app._watch_emulator(self.session)
+        self.app._watch_emulator(self.session)
+        self.app.backend.request_stop.assert_called_once()
+
+    def test_cancel_during_launch(self):
+        self.session.close()
+        late = self.emulator()
+        self.session.attach(late)
+        late.wait(timeout=3)
+
+    def test_reused_emulator_has_no_owned_process(self):
+        with patch.object(core, "_pine_game", return_value=(0, core.UN6_CRC)):
+            core.ensure_pcsx2({}, "un6", self.session.cancelled, session=self.session)
+        self.assertIsNone(self.session.process)
+        self.app._watch_emulator(self.session)
+        self.app.backend.request_stop.assert_not_called()
