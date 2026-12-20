@@ -8,7 +8,133 @@ from appdata import DATA_DIR
 from discord_auth import AccountError
 from i18n import tr
 from koth_client import DEFAULT_URL, KOTH_STATES, MembershipStore, get_event, leave_casual, list_events, management_access, management_command
-from launcher_theme import ACCENT, BORDER, DIM, GREEN, MUTED, PANEL, RED, TEXT, PillButton, RoundFrame
+from launcher_theme import ACCENT, ACCENT_HI, BG, ON_ACCENT, BORDER, DIM, GREEN, MUTED, PANEL, RED, TEXT, PillButton, RoundFrame
+
+
+class KothMenu(tk.Frame):
+    """Accordion for categories, games and event actions."""
+    def __init__(self, parent, app):
+        super().__init__(parent, bg=PANEL)
+        self.app = app
+        self.game = app.v["pvp_game"].get().lower()
+        self.category = app.koth_category
+        self.step = "category"
+        self.cursor = self.category.get()
+        self.intent = "search"
+        self.buttons = {}
+        self.details = tk.Frame(self, bg=PANEL)
+        self.actions = tk.Frame(self.details, bg=PANEL)
+        for key, label in (("casual", "nav.casual"), ("official", "koth.official")):
+            self._button(self, key, tr(label)).pack(fill="x", pady=1)
+        app._label(self.details, tr("koth.game"))
+        for game in ("un5", "un6"):
+            self._button(self.details, game, game.upper()).pack(fill="x", pady=1)
+        for key, label in (("create", "koth.casual_new"), ("search", "koth.search"),
+                           ("watch", "koth.watch"), ("code", "koth.manual")):
+            self._button(self.actions, key, tr(label))
+        self.back = tk.Button(self, command=lambda: self.navigate("back"), anchor="w", bg=BORDER,
+                              fg=TEXT, font=("Segoe UI", 10, "bold"), cursor="hand2", bd=0,
+                              activebackground=ACCENT, activeforeground=ON_ACCENT, padx=12, pady=6)
+        self.boot = app._boot_row(self.actions)
+        self.render()
+
+    def _button(self, parent, key, text):
+        button = tk.Button(parent, text=text, anchor="w", compound="left", image=self.app._spacer,
+                           font=("Segoe UI", 10, "bold"), bg=BORDER, fg=TEXT, padx=8, pady=4,
+                           activebackground=ACCENT, activeforeground=ON_ACCENT, cursor="hand2",
+                           bd=0, highlightthickness=0, command=lambda: self.choose(key))
+        self.buttons[key] = button
+        return button
+
+    def options(self):
+        if self.step == "category":
+            return ("casual", "official")
+        if self.step == "game":
+            return ("un5", "un6")
+        return (("create",) if self.category.get() == "casual" else ()) + ("search", "watch", "code")
+
+    def render(self):
+        category = self.category.get()
+        self.details.pack_forget()
+        if self.step == "events":
+            for key in ("casual", "official"):
+                self.buttons[key].pack_forget()
+            label = tr("nav.casual" if category == "casual" else "koth.official")
+            self.back.configure(text=f"◂   {tr('mode.back')}   ·   {label}   ·   {self.game.upper()}")
+            self.back.pack(fill="x")
+            return
+        self.back.pack_forget()
+        for key in ("casual", "official"):
+            self.buttons[key].pack(fill="x", pady=1)
+        if self.step != "category":
+            self.details.pack(fill="x", after=self.buttons[category], pady=(0, 3))
+        self.actions.pack_forget()
+        if self.step == "action":
+            self.actions.pack(fill="x", pady=(5, 0))
+            for key in ("create", "search", "watch", "code"):
+                self.buttons[key].pack_forget()
+            for key in self.options():
+                self.buttons[key].pack(fill="x", before=self.boot, pady=1)
+        for key, button in self.buttons.items():
+            button.configure(image=self.app._pointer if self.cursor == key else self.app._spacer)
+            if key in ("casual", "official"):
+                active = category == key and self.step != "category"
+                label = tr("nav.casual" if key == "casual" else "koth.official")
+                button.configure(text=("▾   " if active else "▸   ") + label,
+                                 bg=ACCENT if active else BORDER, fg=ON_ACCENT if active else TEXT)
+            elif key in ("un5", "un6"):
+                button.configure(bg=BG, fg=ACCENT_HI if key == self.game and self.step != "game" else TEXT)
+        if self.cursor in self.buttons:
+            self.app._reveal_match_button(self.buttons[self.cursor])
+
+    def change(self, step, cursor):
+        self.step, self.cursor = step, cursor
+        self.render()
+        self.app._sync_mode()
+        self.app.match_card.after(40, self.app.match_card.refresh)
+
+    def choose(self, key):
+        if self.app.koth_panel._connected():
+            return
+        if key in ("casual", "official"):
+            collapse = key == self.category.get() and self.step != "category"
+            self.category.set(key)
+            self.change("category" if collapse else "game", key if collapse else self.game)
+        elif key in ("un5", "un6"):
+            self.game = key
+            self.change("action", "search")
+        elif key == "create":
+            self.app.koth_panel._create_casual()
+        elif key == "code":
+            self.app.hill()
+        else:
+            self.intent = key
+            self.change("events", None)
+            self.app.koth_panel.tree.after_idle(self.app.koth_panel.tree.focus_set)
+
+    def navigate(self, key):
+        if self.app.koth_panel._connected():
+            return
+        if key in ("left", "back"):
+            if self.step == "category":
+                self.app._close_play()
+            else:
+                self.change(*{"events": ("action", self.intent), "action": ("game", self.game),
+                              "game": ("category", self.category.get())}[self.step])
+        elif self.step == "events":
+            if key in ("up", "down"):
+                self.app.koth_panel.select_row(1 if key == "down" else -1)
+            elif key == "accept" and self.app.koth_panel.selected_event():
+                if self.intent == "watch":
+                    self.app.watch_hill()
+                else:
+                    self.app.start()
+        elif key in ("up", "down"):
+            options = self.options()
+            self.cursor = options[(options.index(self.cursor) + (1 if key == "down" else -1)) % len(options)]
+            self.render()
+        elif key == "accept" or (key == "right" and self.cursor not in ("create", "code")):
+            self.buttons[self.cursor].invoke()
 
 
 class KothPanel(RoundFrame):
@@ -25,7 +151,7 @@ class KothPanel(RoundFrame):
         self.access_key = None
         self.next_access_poll = 0
         inner = self.inner
-        self.title = tk.Label(inner, text=tr('koth.events'), bg=PANEL, fg=TEXT,
+        self.title = tk.Label(inner, text=tr('koth.events'), bg=PANEL, fg=TEXT, image=app._pointer, compound='left',
                               font=('Segoe UI', 14, 'bold'), anchor='w')
         self.title.pack(fill='x')
         self.status = tk.Label(inner, text='', bg=PANEL, fg=MUTED, anchor='w', wraplength=620,
@@ -70,7 +196,7 @@ class KothPanel(RoundFrame):
 
         self.tree.configure(yscrollcommand=scrolled)
         self.tree.bind('<<TreeviewSelect>>', self._select)
-        self.tree.bind('<Double-1>', lambda event: app.start() if not app.backend.running else None)
+        self.tree.bind('<Double-1>', lambda event: app.koth_menu.navigate("accept"))
 
         self.preview = tk.Label(inner, text=tr('koth.pick'), bg=PANEL, fg=MUTED, anchor='w',
                                 wraplength=620, justify='left', font=('Segoe UI', 9))
@@ -142,6 +268,8 @@ class KothPanel(RoundFrame):
     def _create_casual(self):
         if self._connected() or self.admin_busy or self.app.koth_category.get() != 'casual':
             return
+        if not self.app.backend.session:
+            return messagebox.showinfo(tr('koth.manage'), tr('koth.casual_login'), parent=self)
         title = tr('koth.casual_new')
         dialog = tk.Toplevel(self, bg=PANEL, padx=20, pady=16)
         dialog.title(title)
@@ -158,8 +286,8 @@ class KothPanel(RoundFrame):
         points.set('5')
         capacity = field('koth.casual_capacity', ttk.Spinbox, from_=2, to=100)
         capacity.set('8')
-        game = field('koth.game', ttk.Combobox, values=('UN5', 'UN6'), state='readonly')
-        game.set('UN6')
+        game = field('koth.game', ttk.Combobox, values=(self.app.koth_menu.game.upper(),), state='readonly')
+        game.set(self.app.koth_menu.game.upper())
         state = field('koth.match_state', ttk.Combobox, state='readonly')
         labels = {}
 
@@ -276,9 +404,13 @@ class KothPanel(RoundFrame):
             messagebox.showerror(tr('koth.manage'), error, parent=self)
         elif event_id is None and url == self.app.v['hill_url'].get().strip() and not self._connected():
             self.app.koth_category.set('casual')
-            self.render_events()
+            state = KOTH_STATES.get(result.get('match_state'))
+            if state:
+                self.app.koth_menu.game = state[0]
             self.tree.selection_remove(*self.tree.selection())
             self.app.v['hill_event_id'].set(str(result['id']))
+            if self.app.play_view_open and self.app.section.get() == 'koth':
+                self.app.koth_menu.choose("search")
             self.next_access_poll = 0
         self.refresh()
 
@@ -289,7 +421,7 @@ class KothPanel(RoundFrame):
             self.app.koth_hint.configure(text=selected['name'])
             players = selected.get('current_match') or {}
             names = ' vs '.join(players[slot]['name'] for slot in ('player1', 'player2') if players.get(slot))
-            self.preview.configure(text=names or tr('koth.pick'))
+            self.preview.configure(text=names or selected['name'])
         if not self._connected():
             if not selected:
                 self.app.koth_hint.configure(text=tr('koth.pick'))
@@ -392,7 +524,10 @@ class KothPanel(RoundFrame):
         casual = self.app.koth_category.get() == 'casual'
         columns = ('game', 'state', 'players', 'goal')
         self.tree.configure(displaycolumns=columns if casual else (*columns, 'prize'))
-        events = {key: event for key, event in self.events.items() if bool(event.get('casual')) == casual}
+        selected_game = self.app.koth_menu.game
+        events = {key: event for key, event in self.events.items()
+                  if bool(event.get('casual')) == casual
+                  and KOTH_STATES.get(event.get('match_state'), (None,))[0] == selected_game}
         wanted = self.app.v['hill_event_id'].get()
         old_ids = set(self.tree.get_children())
         for key in old_ids - events.keys():
@@ -407,13 +542,31 @@ class KothPanel(RoundFrame):
             else:
                 self.tree.insert('', 'end', iid=key, text=event['name'], values=values)
             self.tree.move(key, '', index)
-        if wanted in events and not self.tree.selection():
-            self.tree.selection_set(wanted)
         if not self._connected():
+            if self.app.koth_menu.intent == "watch":
+                self.watch_button.grid_remove()
+                action = tr("koth.watch")
+            else:
+                self.watch_button.grid()
+                action = tr("koth.join")
+            self.title.configure(text=f"{tr('koth.events')} · {selected_game.upper()} · {action}")
+            if events and not self.tree.selection():
+                self.select_row(0, wanted)
             self.status.configure(text=self.events_error or tr('koth.event_count', n=len(events)),
                                   fg=RED if self.events_error else MUTED)
         self._select()
         self.app._sync_tree_preview(self.list_background, self.tree)
+
+    def select_row(self, delta, wanted=None):
+        rows = self.tree.get_children()
+        if not rows:
+            return
+        selection = self.tree.selection()
+        index = rows.index(selection[0]) + delta if selection else 0
+        row = wanted if wanted in rows else rows[index % len(rows)]
+        self.tree.selection_set(row)
+        self.tree.focus(row)
+        self.tree.see(row)
 
     def _connected(self):
         return (self.app.backend.running and self.app.backend.session_role == 'hill') or getattr(self.app, '_koth_pending', False)
@@ -433,7 +586,8 @@ class KothPanel(RoundFrame):
             self.board.pack(fill='both', expand=True)
         else:
             self.board.pack_forget()
-            self.watch_button.grid()
+            if self.app.koth_menu.intent != "watch":
+                self.watch_button.grid()
             self.refresh_button.grid()
             self.events_frame.pack(fill='both', expand=True)
             self.preview.pack(fill='x', pady=(8, 0))

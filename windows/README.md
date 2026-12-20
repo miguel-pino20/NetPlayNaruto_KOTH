@@ -11,6 +11,11 @@ prueba en las dos maquinas y se compila/publica una release solo despues de
 validar esas pruebas. No hace falta generar ni subir archivos de `dist/`
 para probar cada cambio.
 
+Para abrir el juego automáticamente al crear o unirte a una sala, elige una
+conexión y un juego en **Combate libre**. En **Rutas**, selecciona el ejecutable
+de PCSX2 y la imagen de cada juego. Activa **Abrir PCSX2 automáticamente**
+y habilita PINE en la ranura 28011 de PCSX2.
+
 El script utiliza el codigo local y crea su propio entorno **`.venv-win`**.
 Elige explicitamente una version compatible con **Pillow 13.0.0**, incluido
 Python 3.15. Las dependencias se

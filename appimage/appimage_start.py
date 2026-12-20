@@ -55,6 +55,11 @@ def self_test():
     return 0
 
 
+def auto_boot():
+    from launcher_core import load_config
+    return load_config()["auto_pcsx2"]
+
+
 def main():
     if sys.argv[1:] == ["--version"]:
         from release_info import VERSION
@@ -65,7 +70,9 @@ def main():
     if check_for_updates_on_startup():
         return 0
     try:
-        check_flatpak()
+        defer_boot = auto_boot()
+        if not defer_boot:
+            check_flatpak()
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             raise RuntimeError("Se necesita una sesión gráfica para abrir UN5 Netplay y PCSX2.")
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
@@ -82,14 +89,15 @@ def main():
         original_stdout, original_stderr = sys.stdout, sys.stderr
         try:
             sys.stdout = sys.stderr = launcher_log
-            pcsx2 = subprocess.Popen(["bash", str(PROJECT / "2 - PCSX2 Flatpak.sh")],
-                                     stdout=pcsx2_log, stderr=subprocess.STDOUT)
-            try:
-                code = pcsx2.wait(timeout=0.8)
-            except subprocess.TimeoutExpired:
-                code = None
-            if code not in (0, None):
-                raise RuntimeError(f"No se pudo abrir PCSX2. Revisa el registro:\n{logs / 'pcsx2.log'}")
+            if not defer_boot:
+                pcsx2 = subprocess.Popen(["bash", str(PROJECT / "2 - PCSX2 Flatpak.sh")],
+                                         stdout=pcsx2_log, stderr=subprocess.STDOUT)
+                try:
+                    code = pcsx2.wait(timeout=0.8)
+                except subprocess.TimeoutExpired:
+                    code = None
+                if code not in (0, None):
+                    raise RuntimeError(f"No se pudo abrir PCSX2. Revisa el registro:\n{logs / 'pcsx2.log'}")
             from launcher import Launcher
             app = Launcher()
             confirm_startup()

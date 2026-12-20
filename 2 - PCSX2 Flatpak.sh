@@ -17,6 +17,11 @@ if [[ -n "${WAYLAND_DISPLAY:-}" && "$WAYLAND_DISPLAY" != /* ]]; then
     options+=("--env=WAYLAND_DISPLAY=$runtime/$WAYLAND_DISPLAY")
 fi
 
+if [[ "${1:-}" == "--netplay-disc" ]]; then
+    options+=("--filesystem=$2:ro")
+    set -- -batch -fastboot -- "$2"
+fi
+
 echo 'Cierra primero las otras instancias de PCSX2 para que usen esta configuración.'
 echo "Socket PINE esperado: $shared_runtime/pcsx2.sock"
 exec flatpak run "${options[@]}" net.pcsx2.PCSX2 "$@"

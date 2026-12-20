@@ -11,7 +11,7 @@ import venv
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULES = ("appdata core_link discord_auth hill i18n koth_client launcher launcher_account "
-           "launcher_avatar launcher_core launcher_koth launcher_tournaments launcher_theme lockstep ipv6_link nat_check nat_pmp netlink netplay "
+           "launcher_avatar launcher_core launcher_gamepad launcher_social launcher_profile launcher_menu launcher_koth launcher_tournaments launcher_theme lockstep ipv6_link nat_check nat_pmp netlink netplay "
            "node pine pvp_restart release_info rooms scoreboard simgame spectator statesync updater wire zerotier_networks").split()
 
 
@@ -52,9 +52,17 @@ def main():
                "--distpath", ROOT / "dist", "--workpath", build / "pyinstaller", "--specpath", build,
                "--paths", ROOT, "--collect-data", "certifi", "--copy-metadata", "certifi",
                "--copy-metadata", "Pillow"]
+    sdl = env_dir / "Lib/site-packages/sdl2dll/dll/SDL2.dll"
+    command += ["--add-binary", f"{sdl}{os.pathsep}."]
     for path in data_files:
         command += ["--add-data", f"{path}{os.pathsep}."]
-    for asset in map(Path, ("assets/background/background1.png", "assets/logo_naruto.png",
+    for asset in map(Path, ("assets/fonts/Knewave-Regular.ttf", "assets/fonts/OFL.txt",
+                            "assets/Banner_Menu/Torneo_2.png", "assets/Banner_Menu/torneo_1.png",
+                            "assets/Banner_Menu/misiones.png", "assets/Banner_Menu/coleccion.png",
+                            "assets/Banner_Menu/tienda.png", "assets/Banner_Menu/inventario.png",
+                            "assets/Banner_Menu/juegos.png",
+                            "assets/Banner_Menu/monte_myoboku.png", "assets/Banner_Menu/menu1.png", "assets/background/background1.png",
+                            "assets/logo_naruto.png", "assets/aldeas/symbols.json",
                             "assets/naruto_mascot.png", "assets/naruto_mascot_poses.png")):
         command += ["--add-data", f"{ROOT / asset}{os.pathsep}{asset.parent}"]
     command += ["--add-data", f"{ROOT / 'windows/README.md'}{os.pathsep}."]

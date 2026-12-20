@@ -10,6 +10,9 @@ import appimage_start as start
 
 class AppImageStartupTests(unittest.TestCase):
     def setUp(self):
+        self.auto_boot = patch.object(start, "auto_boot", return_value=False)
+        self.deferred = self.auto_boot.start()
+        self.addCleanup(self.auto_boot.stop)
         updater = patch.object(start, "check_for_updates_on_startup", return_value=False)
         updater.start()
         self.addCleanup(updater.stop)
@@ -22,6 +25,20 @@ class AppImageStartupTests(unittest.TestCase):
             self.assertEqual(start.main(), 0)
             preflight.assert_not_called()
             spawn.assert_not_called()
+
+    def test_auto_boot_defers_emulator_until_match(self):
+        self.deferred.return_value = True
+        launcher = Mock()
+        with tempfile.TemporaryDirectory() as data, \
+                patch.dict(os.environ, {"XDG_STATE_HOME": data, "DISPLAY": ":0"}), \
+                patch.object(start.sys, "argv", ["AppRun"]), \
+                patch.object(start, "check_flatpak") as preflight, \
+                patch.dict("sys.modules", {"launcher": SimpleNamespace(Launcher=Mock(return_value=launcher))}), \
+                patch.object(start.subprocess, "Popen") as spawn:
+            self.assertEqual(start.main(), 0)
+            launcher.mainloop.assert_called_once()
+            spawn.assert_not_called()
+            preflight.assert_not_called()
 
     def test_missing_flatpak_explains_requirement(self):
         with patch.object(start.shutil, "which", return_value=None):

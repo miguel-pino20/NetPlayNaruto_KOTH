@@ -41,16 +41,20 @@ except ImportError:                                       # sem Pillow: a lista 
 import i18n
 import nat_check
 import launcher_core as core
+import launcher_gamepad
+from launcher_social import PlayerMenu, PlayerPanel
+from launcher_menu import ActionPrompt, ControlHints, ModeMenu, OptionsMenu, SidePanel
 import pvp_restart
 import spectator
 from rooms import RoomListener, django_rooms, uses_interface
 from discord_auth import UA, NoRedirect, api_call, ssl_context
 from i18n import has, tr
 from koth_client import DEFAULT_URL, KOTH_STATES, event_for_ticket, game_downloads
-from launcher_account import DiscordDialog, FightHistory, ProfileDialog, StoreView
+from launcher_account import NinjaOrigin, ninja_request, DiscordDialog, FightHistory, ProfileCache, StoreView
+from launcher_profile import ProfileView, fit_scene
 from launcher_core import SERVER_ADDR
 from netlink import is_p2p_room
-from launcher_koth import KothPanel
+from launcher_koth import KothMenu, KothPanel
 from launcher_tournaments import TournamentPanel
 from launcher_theme import (ACCENT, ACCENT_HI, BG, BLUE, BORDER, COLORS, DIM, GREEN, MUTED, ON_ACCENT, PANEL, RED, TEXT, WARN,
                             AvatarView, PillButton, RoundFrame, Segmented, Switch, _pill, apply_style)
@@ -98,10 +102,16 @@ def make_avatar(png):
 # ======================================================================================================================
 # Janela principal
 # ======================================================================================================================
+APP_NAME = "NARUTIMATE ONLINE"
+APP_SUBTITLE = "NETPLAY"
+
+
 class Launcher(tk.Tk):
+    SHOW_MASCOT = False
+
     def __init__(self):
         super().__init__(className="UN5Netplay")
-        self.title(f"UN5 Netplay · {VERSION}")
+        self.title(f"{APP_NAME} {APP_SUBTITLE} - {VERSION}")
         icon = Path(__file__).with_name("un5-netplay.png")
         if not icon.is_file():
             icon = Path(__file__).parent / "appimage" / "un5-netplay.png"
@@ -139,13 +149,23 @@ class Launcher(tk.Tk):
         self.zerotier_discovery_pending = False
         self.zerotier_discovery_at = 0
         self.play_view_open = False
+        self.profile_cache = ProfileCache()
+        self.social_session = None
+        self._ninja = None
+        self.ninja_badges = []
+        self._ninja_request = None
+        self._form = None
+        self._zt_settings = None
+        self._options = None
+        self._background_only = True
+        self.bind("<F8>", self._toggle_home_ui)
         self.background_revision = 0
         self._background_download_lock = threading.Lock()
         self.backend = core.Backend()                     # carrega a sessao do Discord salva no AppData
         self.dialog = None
         self.console_window = None
-        self.games_window = None
         self.game = "un5"                                 # jogo detectado pelo CRC (ver _pick_game)
+        self._boot_cancel = None
         self._after_sync = None                           # o que fazer quando o download do save padrao terminar
         self._after_allow = None
         self._koth_pending = False
@@ -167,6 +187,14 @@ class Launcher(tk.Tk):
         self._build()
         self._sync_mode()
         self._refresh_account()
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind(event, self._scroll_match_card, add="+")
+        self._menu_pad = launcher_gamepad.open_controller()
+        self._pad_input = launcher_gamepad.MenuInput()
+        if self._menu_pad:
+            self.after(32, self._poll_menu_pad)
+        self.bind("<KeyPress>", self._keyboard_menu, add="+")
+        self.bind("<ButtonPress-1>", lambda e: self._controls.show("keyboard"), add="+")
         self.backend.acct_restore()
         self.after(80, self._drain)
         self.after(120, self._poll_pvp_controls)
@@ -199,7 +227,7 @@ class Launcher(tk.Tk):
         i18n.set_lang(code)
 
         def rebuild_account():
-            reopen = self.dialog is not None
+            reopen = self.dialog is not None or self.profile_view is not None
             self._rebuild()
             if reopen:
                 self.open_account()
@@ -208,6 +236,8 @@ class Launcher(tk.Tk):
 
     def _change_background(self):
         core.save_config({**self.raw(), "ignore_desync": False})
+        if self.profile_view and not self.profile_view.public:
+            self.profile_view.update_artwork()
         self._redraw_background()
         self._sync_rooms_preview()
 
@@ -251,12 +281,12 @@ class Launcher(tk.Tk):
                 frames.append((artwork, max(20, frame.info.get("duration", 100))))
         return frames
 
-    def store_thumbnail(self, item, session, category):
+    def store_thumbnail(self, item, session, category, *, profile=False):
         item_id = int(item["id"])
         version = item.get("image_version") or ""
         cache = None
         if re.fullmatch(r"[0-9a-f]{64}", version):
-            cache = core.DATA_DIR / "store_previews" / category / f"{item_id}-{version}.png"
+            cache = core.DATA_DIR / ("profile_previews" if profile else "store_previews") / category / f"{item_id}-{version}.png"
             try:
                 with Image.open(cache) as source:
                     return source.convert("RGBA")
@@ -264,7 +294,7 @@ class Launcher(tk.Tk):
                 pass
 
         source_path = None
-        if not item["price"] or item["owned"]:
+        if not profile and (not item["price"] or item["owned"]):
             if category == "characters":
                 candidate = self._character_folder(item_id, version) / "idle.png"
                 if candidate.is_file():
@@ -276,7 +306,7 @@ class Launcher(tk.Tk):
                 image = source.convert("RGBA")
         else:
             image = self._fetch_store_image(item_id, session, "preview", 1024 * 1024, category)
-        image.thumbnail((240, 135), Image.Resampling.LANCZOS)
+        image.thumbnail((480, 270) if profile else (240, 135), Image.Resampling.LANCZOS)
         if cache is not None:
             try:
                 self._save_store_png(image, cache)
@@ -397,25 +427,24 @@ class Launcher(tk.Tk):
 
     def _rebuild(self):
         """Reconstroi a janela inteira no idioma atual. O console e o status sao restaurados."""
-        reopen_games = self.games_window is not None and self.games_window.winfo_exists()
         reopen_console = self.console_window is not None
         if reopen_console:
             self._close_console()
         if self.dialog is not None and self.dialog.winfo_exists():
             self.dialog.destroy()
         self.dialog = None
+        layout = self._controls.layout
         for w in self.winfo_children():
             w.destroy()
         self.guest_imgs, self.guest_labels = {}, {}
         self._build()
+        self._controls.show(layout)
         self._sync_mode()
         self._refresh_account()
         self._set_buttons(self.backend.running or self._koth_pending)
         self._log(tr("log.lang"), "info")
         if reopen_console:
             self.open_console()
-        if reopen_games:
-            self.open_games()
         self._relayout()
         self.after(80, self._relayout)
         self.after(300, self._relayout)
@@ -445,10 +474,17 @@ class Launcher(tk.Tk):
     def _build(self):
         head = self._header()
 
+        self._controls = ControlHints(self)
+        self._controls.pack(side="bottom", fill="x")
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True)
+        self.profile_view = None
+        self.profile_inventory = None
         self.history_view = None
         self.store_view = None
+        self.extra_view = None
+        self.menu_selection = {"accordion": "menu.pvp", "storm": "menu.pvp"}
+        self.players_panel = PlayerPanel(body, self)
         self._navigation(body)
 
         # Keep the existing session widgets available to callbacks while redesigning the main view.
@@ -468,16 +504,35 @@ class Launcher(tk.Tk):
         right = tk.Frame(session_view, bg=BG)
         right.pack(side="left", fill="both", expand=True, padx=(0, 22), pady=(12, 0))
         self._rooms_panel(right)                          # as salas ocupam o resto: e a informacao principal
-        self.koth_panel = KothPanel(right, self, self.koth_box)
+        self.koth_panel = KothPanel(right, self, self.koth_controls)
         self.tournaments = TournamentPanel(right, self, self.play_actions, self.tournament_box)
+        self.tournaments.category.trace_add("write", lambda *_: self._redraw_background())
         self._build_background(head, body, session_view, left, right, sidebar_mascot=sidebar_mascot)
 
-        foot = tk.Frame(self, bg=BG, padx=22, pady=8)
-        foot.pack(fill="x")
+        foot = self._home_footer = tk.Frame(self, bg=BG, padx=22, pady=8)
+        foot.pack(fill="x", side="bottom", before=body)
         tk.Label(foot, text=tr("footer"), bg=BG, fg=DIM, font=("Segoe UI", 8)).pack(side="left")
+        if self._background_only:
+            self._hide_home_ui()
+
+    def _hide_home_ui(self):
+        self._home_footer.pack_forget()
+
+    def _toggle_home_ui(self, _event=None):
+        if self._options or self._ninja:
+            return "break"
+        if self.profile_view or self.play_view_open or self.extra_view or self.store_view:
+            return
+        self._background_only = not self._background_only
+        if self._background_only:
+            self._hide_home_ui()
+        else:
+            self._home_footer.pack(fill="x", side="bottom", before=self._home_nav.master)
+        self._show_home_mascot()
+        self._redraw_background()
 
     def _build_mascot(self, parent):
-        if Image is None:
+        if not self.SHOW_MASCOT or Image is None:
             return
         default_idle = Path(__file__).with_name("assets") / "naruto_mascot.png"
         default_poses = default_idle.with_name("naruto_mascot_poses.png")
@@ -687,77 +742,475 @@ class Launcher(tk.Tk):
 
     def _show_home_mascot(self):
         if self.home_mascot is not None:
-            if self.play_view_open or self.history_view is not None or self.store_view is not None:
+            if self._background_only or self.play_view_open or self.history_view is not None or self.store_view is not None:
                 self.home_mascot.place_forget()
             else:
                 self.home_mascot.place(x=92, rely=1, y=-32, anchor="sw", width=220, height=290)
 
-    def _navigation(self, parent):
-        bar = tk.Frame(parent, bg=PANEL, padx=22, pady=4)
-        bar.pack(fill="x")
-        menus = (
-            ("nav.play", (("menu.pvp", lambda: self._open_play("casual")),
-                          ("hill.title", lambda: self._open_play("koth")),
-                          ("nav.tournaments", lambda: self._open_play("tournaments")))),
-            ("menu.games", (("games.catalog", self.open_games),)),
-            ("menu.help", tuple((f"help.{topic}", lambda topic=topic: self._show_guide(
-                f"help.{topic}", f"help.{topic}_body"))
-                for topic in ("setup", "host", "join", "create_koth", "create_tournament"))),
-        )
-        for title, entries in menus:
-            button = tk.Menubutton(bar, text=tr(title), bg=PANEL, fg=TEXT, activebackground=ACCENT,
-                                   activeforeground=ON_ACCENT, padx=12, pady=5, takefocus=True)
-            button.pack(side="left")
-            menu = tk.Menu(button, tearoff=False, bg=PANEL, fg=TEXT, activebackground=ACCENT,
-                           activeforeground=ON_ACCENT)
-            for label, command in entries:
-                menu.add_command(label=tr(label), command=command)
-            if title == "menu.help":
-                self.help_nav = button
-                menu.add_separator()
-                menu.add_command(label=tr("menu.logs"), command=self.open_console)
-            button.configure(menu=menu)
-            button.bind("<Return>", lambda _event, b=button, m=menu: m.tk_popup(
-                b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
+    def _keyboard_menu(self, event):
+        self._controls.show("keyboard")
+        key = {"F1": "options", "F2": "profile", "F3": "social", "F5": "refresh", "Up": "up", "Down": "down", "Left": "left", "Right": "right",
+               "Return": "accept", "KP_Enter": "accept", "Escape": "back"}.get(event.keysym)
+        if (self.profile_inventory or self.store_view or self.history_view) and not isinstance(event.widget, ttk.Entry):
+            key = {"q": "previous", "e": "next"}.get(event.keysym.lower(), key)
+        if not key or self._other_grab():
+            return
+        if self._ninja:
+            if key in ("left", "right") and event.widget == self._ninja.entry:
+                return
+            return self._menu_key(key)
+        if self._options or key in ("options", "profile", "refresh", "social"):
+            return self._menu_key(key)
+        widget = event.widget
+        if (self.profile_inventory or self.store_view) and isinstance(widget, ttk.Entry) and key in ("accept", "back", "up", "down"):
+            self.focus_set()
+            return "break"
+        if widget.winfo_ismapped():
+            if widget.winfo_class() in ("Entry", "TEntry", "TCombobox", "Text", "Spinbox", "TSpinbox"):
+                return
+            if isinstance(widget, ttk.Treeview) and key in ("up", "down"):
+                return  # Native row selection has already run.
+        return self._menu_key(key)
 
-        self.history_nav = tk.Button(bar, text=tr("history.title"), command=self._open_history,
-                                     bg=PANEL, fg=TEXT, activebackground=ACCENT, activeforeground=ON_ACCENT,
-                                     padx=12, pady=5, relief="flat", borderwidth=0, takefocus=True)
-        self.store_nav = tk.Button(bar, text=tr("store.nav"), command=self._open_store,
-                                   bg=PANEL, fg=TEXT, activebackground=ACCENT, activeforeground=ON_ACCENT,
-                                   padx=12, pady=5, relief="flat", borderwidth=0, takefocus=True)
-        self.close_play_btn = PillButton(bar, text="× " + tr("nav.close_view"), style="Small.TButton",
-                                        command=self._close_play)
+    def _other_grab(self):
+        grab = self.tk.call("grab", "current", self)
+        return bool(grab) and str(grab) not in (str(self._options), str(self._ninja))
+
+    def control_form(self, dialog, controls):
+        """Keep keyboard and controller focus inside a transient form."""
+        self._form = dialog
+        index = 0
+
+        def point(n):
+            nonlocal index
+            index = n % len(controls)
+            for i, widget in enumerate(controls):
+                if isinstance(widget, PillButton):
+                    widget.configure(highlightthickness=2, highlightbackground=ACCENT if i == index else PANEL)
+            controls[index].focus_set()
+
+        def navigate(key):
+            widget = controls[index]
+            if key == "back":
+                dialog.destroy()
+            elif key == "accept" and isinstance(widget, PillButton):
+                widget.invoke()
+            elif key in ("up", "down", "accept"):
+                point(index + (-1 if key == "up" else 1))
+            elif key in ("left", "right"):
+                delta = 1 if key == "right" else -1
+                if isinstance(widget, ttk.Combobox):
+                    widget.current((widget.current() + delta) % len(widget.cget("values")))
+                    widget.event_generate("<<ComboboxSelected>>")
+                elif isinstance(widget, ttk.Spinbox):
+                    try:
+                        widget.set(min(32, max(2, int(widget.get()) + delta)))
+                    except ValueError:
+                        widget.set(8)
+            return "break"
+
+        def clear(event):
+            if event.widget == dialog:
+                self._form = None
+                self.focus_set()
+
+        dialog.bind("<Destroy>", clear, add="+")
+        for i, widget in enumerate(controls):
+            widget.bind("<FocusIn>", lambda e, n=i: point(n), add="+")
+            for sym, key in (("Up", "up"), ("Down", "down"), ("Left", "left"), ("Right", "right"),
+                             ("Return", "accept"), ("Escape", "back")):
+                if widget.winfo_class() == "TEntry" and key in ("left", "right"):
+                    continue
+                widget.bind("<" + sym + ">", lambda e, k=key: navigate(k))
+        dialog.bind("<Escape>", lambda e: navigate("back"))
+        dialog.bind("<FocusIn>", lambda e: point(index) if e.widget == dialog else None, add="+")
+        dialog.navigate = navigate
+        dialog.grab_set()
+        point(0)
+
+    def _poll_menu_pad(self):
+        # Native dialogs can own a Tcl grab without a corresponding Python widget.
+        focused = self.tk.call("focus", "-displayof", self)
+        top = str(self.tk.call("winfo", "toplevel", focused)) if focused else ""
+        child = next((w for w in (self._form, self._zt_settings, self.dialog, self.console_window)
+                      if w and top == str(w) and hasattr(w, "navigate")), None)
+        in_settings = child and str(self.tk.call("grab", "current", self)) in ("", str(child))
+        if self.backend.running or (not in_settings and (top != self._w or self._other_grab())):
+            self._pad_input.reset()
+        else:
+            key = self._pad_input.step(self._menu_pad.poll(), time.monotonic())
+            if self._menu_pad.layout is None:
+                self._controls.show("keyboard")
+            elif key:
+                self._controls.show(self._menu_pad.layout)
+                if in_settings:
+                    child.navigate(key)
+                else:
+                    self._menu_key(key)
+        self.after(32, self._poll_menu_pad)
+
+    def _menu_key(self, key):
+        if self._ninja:
+            self._ninja.navigate(key)
+            return "break"
+        if isinstance(self._options, PlayerMenu):
+            self._options.navigate(key)
+            return "break"
+        if self.profile_inventory and not self._options and key != "options":
+            if key in ("back", "profile"):
+                self._close_profile_inventory()
+            else:
+                self.profile_inventory.navigate(key)
+            return "break"
+        if key == "profile" and self.history_view and not self._options:
+            self._destroy_history()
+            return "break"
+        if key == "profile":
+            if self._options:
+                self._options.close()
+            if not self.backend.running:
+                self.open_account()
+            return "break"
+        if self._options:
+            self._options.navigate(key)
+            return "break"
+        if key == "options":
+            if not self.backend.running:
+                self._options = OptionsMenu(self)
+            return "break"
+        if key == "social":
+            if self._home_nav.winfo_ismapped() and self.players_panel.players:
+                self.players_panel.navigate("left" if self.players_panel.focused else "right")
+            return "break"
+        if key == "refresh":
+            if self.history_view:
+                self.history_view.refresh.invoke()
+            elif self.profile_view:
+                if not self.profile_view.public:
+                    self.profile_view.load_stats(True)
+            elif self.store_view:
+                self.store_view.navigate("refresh")
+            elif self.extra_view and self.extra_view.background_file == "misiones.png" and self.backend.session:
+                self.extra_view.targets[0].invoke()
+            elif self.play_view_open:
+                if self.section.get() == "tournaments":
+                    self.tournaments.refresh()
+                elif self.section.get() == "koth":
+                    self.koth_panel.refresh()
+                else:
+                    self._rooms_refresh()
+            return "break"
+        if key in ("previous", "next"):
+            if self.history_view:
+                key = "left" if key == "previous" else "right"
+            elif not self.store_view or self.profile_view:
+                return "break"
+        if self.history_view:
+            if key == "back":
+                self._destroy_history()
+            else:
+                self.history_view.navigate(key)
+            return "break"
+        if self.profile_view:
+            if key == "back" and self.profile_view.edit is None:
+                self._close_profile()
+            else:
+                self.profile_view.navigate(key)
+            return "break"
+        if self.extra_view or self.store_view:
+            if key == "back":
+                self._close_play()
+            else:
+                (self.extra_view or self.store_view).navigate(key)
+            return "break"
+        if not self._home_nav.winfo_ismapped():
+            if self.play_view_open and self.section.get() == "casual":
+                if not (self.backend.running or self._after_sync or self._after_allow):
+                    self._navigate_battle(key)
+            elif self.play_view_open and self.section.get() == "koth":
+                self.koth_menu.navigate(key)
+            elif self.play_view_open and self.section.get() == "tournaments" and key != "back":
+                self.tournaments.navigate(key)
+                return "break"
+            elif key == "back" and self.close_play_btn.winfo_ismapped() and not self.backend.running:
+                self._close_play()
+            return
+        if self.players_panel.players and (key == "right" or self.players_panel.focused):
+            self.players_panel.navigate(key)
+        else:
+            self._home_nav.navigate(key)
+        return "break"
+
+    @staticmethod
+    def _kunai(master):
+        # Pixel art at native size, with a wrapped grip and a two-tone blade.
+        icon = tk.PhotoImage(master=master, width=40, height=20)
+        def rect(color, x, y, w, h):
+            icon.put(color, to=(x, y, x + w, y + h))
+        for y in range(20):
+            for x in range(10):
+                if 5 <= (x - 4.5) ** 2 + (y - 9.5) ** 2 <= 22:
+                    rect("#dde8f7" if y < 10 else "#8191ae", x, y, 1, 1)
+        rect("#8a3920", 9, 7, 12, 6)
+        for x in range(9, 20, 3):
+            rect("#ffac52", x, 8, 2, 2)
+            rect("#f07127", x + 1, 10, 2, 2)
+        for x in range(20, 40):
+            half = min(2 + (x - 20) * 2, 1 + (39 - x) // 2)
+            rect("#bfcee5", x, 10 - half, 1, half)
+            rect("#566886", x, 10, 1, half)
+            rect("#ffffff", x, 10 - half, 1, 1)
+        return icon
+
+    def _accordion(self, parent, entries):
+        panel = tk.Frame(parent, bg=PANEL, highlightthickness=1,
+                                          highlightbackground=BORDER)
+        viewport = tk.Canvas(panel, width=300, height=1, bg=PANEL, bd=0, highlightthickness=0)
+        scroll = ttk.Scrollbar(panel, orient="vertical", command=viewport.yview)
+        viewport.configure(yscrollcommand=scroll.set, yscrollincrement=1)
+        viewport.pack(side="left", fill="both", expand=True)
+        bar = tk.Frame(viewport, bg=PANEL)
+        viewport.create_window(0, 0, window=bar, width=300, anchor="nw")
+
+        def resize(_event):
+            height = bar.winfo_reqheight()
+            viewport.configure(height=height, scrollregion=(0, 0, 300, height))
+            if height > parent.winfo_height() - 24:
+                scroll.pack(side="right", fill="y")
+            else:
+                scroll.pack_forget()
+                viewport.yview_moveto(0)
+
+        bar.bind("<Configure>", resize)
+        parent.bind("<Configure>", resize, add="+")
+
+        buttons = []
+        selected = None
+
+        def select(button, scroll_to=True):
+            nonlocal selected
+            if selected is not button:
+                if selected is not None:
+                    selected.configure(image=self._spacer, bg=selected.base_color)
+                selected = button
+                self._preview_menu("accordion", button.menu_key)
+                button.configure(image=self._pointer, bg=BORDER)
+            if scroll_to and button.winfo_ismapped():
+                top = button.winfo_rooty() - viewport.winfo_rooty()
+                bottom = top + button.winfo_height() - viewport.winfo_height()
+                viewport.yview_scroll(min(0, top) or max(0, bottom), "units")
+
+        pointer_position = bar.winfo_pointerxy()
+
+        def hover(event):
+            nonlocal pointer_position
+            position = (event.x_root, event.y_root)
+            if pointer_position != position:
+                pointer_position = position
+                select(event.widget, False)
+
+        def navigate(key):
+            nonlocal pointer_position
+            pointer_position = bar.winfo_pointerxy()
+            visible = [b for b in buttons if b.winfo_ismapped()]
+            if not visible:
+                return
+            if selected not in visible:
+                select(visible[0])
+            if key in ("up", "down"):
+                index = visible.index(selected) + (1 if key == "down" else -1)
+                target = visible[index % len(visible)]
+                select(target)
+                target.focus_set()
+            elif key == "accept":
+                selected.invoke()
+            elif key in ("back", "left"):
+                for header, content, _ in groups:
+                    if content.winfo_manager():
+                        header.invoke()
+                        break
+            elif key == "right":
+                for header, content, _ in groups:
+                    if selected == header:
+                        if not content.winfo_manager():
+                            header.invoke()
+                        bar.after_idle(lambda frame=content: select(frame.winfo_children()[0]))
+                        break
+
+        panel.navigate = navigate
+
+        def action(container, label, command, *, child=False):
+            def activate():
+                select(button)
+                command()
+
+            button = tk.Button(container, text=tr(label), command=activate, anchor="w", justify="left",
+                               bg=BG if child else PANEL, fg=TEXT, activebackground=ACCENT,
+                               activeforeground=ON_ACCENT, font=("Segoe UI", 10 if child else 11,
+                               "normal" if child else "bold"), cursor="hand2", wraplength=216, image=self._spacer, compound="left",
+                               padx=16 if child else 8, pady=6 if child else 9, bd=0, relief="flat",
+                               highlightbackground=BG if child else PANEL, highlightcolor=ACCENT,
+                               highlightthickness=1, takefocus=True)
+            buttons.append(button)
+            button.menu_key = label
+            button.base_color = BG if child else PANEL
+            button.bind("<Motion>", hover)
+            button.bind("<FocusIn>", lambda _e: select(button))
+            button.bind("<Button-4>", lambda _e: viewport.yview_scroll(-40, "units"))
+            button.bind("<Button-5>", lambda _e: viewport.yview_scroll(40, "units"))
+            button.bind("<MouseWheel>", lambda e: viewport.yview_scroll(-40 if e.delta > 0 else 40, "units"))
+            return button
+
+        groups = []
+
+        def group(title, entries):
+            section = tk.Frame(bar, bg=PANEL)
+            section.pack(fill="x")
+
+            def toggle():
+                opening = not items.winfo_manager()
+                for header, content, name in groups:
+                    content.pack_forget()
+                    header.configure(text="▸   " + name, fg=TEXT)
+                if opening:
+                    button.configure(text="▾   " + tr(title), fg=ACCENT_HI)
+                    items.pack(fill="x")
+
+            button = action(section, title, toggle)
+            button.configure(text="▸   " + tr(title))
+            button.pack(fill="x")
+            items = tk.Frame(section, bg=BG)
+            groups.append((button, items, tr(title)))
+            for label, command in entries:
+                action(items, label, command, child=True).pack(fill="x")
+
+        for label, command in entries:
+            if isinstance(command, list):
+                group(label, command)
+            else:
+                action(bar, label, command).pack(fill="x")
+        select(buttons[0])
+        return panel
+
+    def _preview_menu(self, style, key):
+        if self.menu_selection[style] != key:
+            self.menu_selection[style] = key
+            self._redraw_background()
+
+    def _menu_background(self):
+        if self.profile_inventory:
+            return "inventario.png"
+        if self.profile_view:
+            return "menu1.png"
+        if self.extra_view:
+            return self.extra_view.background_file
+        if self.store_view:
+            return "inventario.png" if self.store_view.owned else "tienda.png"
         if self.play_view_open:
-            self.close_play_btn.pack(side="right")
+            if self.section.get() == "tournaments":
+                return "Torneo_2.png" if self.tournaments.category.get() == "casual" else "torneo_1.png"
+            return "monte_myoboku.png" if self.section.get() == "koth" else "menu1.png"
+        return {"nav.koth": "monte_myoboku.png", "nav.tournaments": "torneo_1.png",
+                "menu.missions": "misiones.png", "menu.collection": "coleccion.png",
+                "store.nav": "tienda.png", "menu.inventory": "inventario.png",
+                "menu.games": "juegos.png"}.get(self.menu_selection[self.v["menu_style"].get()], "menu1.png")
+
+    def _navigation(self, parent):
+        entries = [
+            ("menu.pvp", lambda: self._open_play("casual")),
+            ("nav.koth", lambda: self._open_play("koth")),
+            ("nav.tournaments", lambda: self._open_play("tournaments")),
+            ("menu.missions", self.open_missions),
+            ("menu.collection", [
+                ("store.nav", self._open_store),
+                ("menu.inventory", lambda: self._open_store(owned=True)),
+                ("menu.games", self.open_games),
+            ]),
+        ]
+        self._pointer = self._kunai(parent)
+        self._spacer = tk.PhotoImage(master=parent, width=40, height=20)
+        self._storm = ModeMenu(parent, lambda: entries, self._pointer,
+                               lambda key: self._preview_menu("storm", key))
+        self._classic = self._accordion(parent, entries)
+        self._home_nav = self._storm if self.v["menu_style"].get() == "storm" else self._classic
+        self.close_play_btn = PillButton(parent, text="× " + tr("nav.close_view"), style="Small.TButton",
+                                        command=self._close_play)
+        self._sync_navigation()
+
+    def _change_menu(self):
+        self._home_nav.pack_forget()
+        self._home_nav = self._storm if self.v["menu_style"].get() == "storm" else self._classic
+        self._sync_navigation()
+        self._redraw_background()
+        core.save_config({**self.raw(), "ignore_desync": False})
+
+    def _sync_navigation(self):
+        back_only = bool(self.profile_view and self.profile_view.public and not self.profile_view.favorites())
+        in_view = bool(self.profile_view or self.play_view_open or self.extra_view or self.store_view)
+        self._controls.show(self._controls.layout, back_only, bool(not in_view and self.backend.session))
+        if in_view:
+            self._home_nav.pack_forget()
+            views = self.close_play_btn.master.pack_slaves()
+            if self.close_play_btn not in views:
+                self.close_play_btn.pack(anchor="e", padx=22, before=views[0] if views else None)
+        else:
+            self.close_play_btn.pack_forget()
+            if self._home_nav is self._storm:
+                self._home_nav.pack(fill="both", expand=True)
+            else:
+                self._home_nav.pack(side="left", anchor="n", padx=22, pady=12)
+
+        self.players_panel.sync()
+        if hasattr(self, "_redraw_background"):
+            self._redraw_background()
 
     def _open_history(self):
         if not self.backend.account or not self.backend.session:
             return
-        if self.history_view is None:
-            self._destroy_store()
-            self.play_view_open = False
-            self.session_view.pack_forget()
+        if self.profile_view and not self.profile_view.public and not self.history_view:
+            self.profile_view.pack_forget()
             self.history_view = FightHistory(self.session_view.master, self)
             self.history_view.pack(fill="both", expand=True, padx=22, pady=12)
-            self.close_play_btn.pack(side="right")
-            self._show_home_mascot()
+            self.history_view.focus_set()
 
     def _destroy_history(self):
         if self.history_view is not None:
             self.history_view.destroy()
             self.history_view = None
+            if self.profile_view:
+                self.profile_view.pack(fill="both", expand=True)
+                self.profile_view.focus_set()
 
-    def _open_store(self):
-        if not self.backend.account or not self.backend.session or self.store_view is not None:
+    def _profile_inventory(self, category):
+        self.profile_view.pack_forget()
+        self.profile_inventory = StoreView(self.session_view.master, self, True)
+        self.profile_inventory.select(category)
+        self.profile_inventory.pack(fill="both", expand=True, padx=22, pady=12)
+        self.focus_set()
+        self._redraw_background()
+
+    def _close_profile_inventory(self):
+        self.profile_inventory.destroy()
+        self.profile_inventory = None
+        self.profile_view.pack(fill="both", expand=True)
+        self.profile_view.update_artwork()
+        self.profile_view.focus_set()
+        self._redraw_background()
+
+    def _open_store(self, owned=False):
+        if not self.backend.account or not self.backend.session:
+            self.open_account()
             return
-        self._destroy_history()
-        self.play_view_open = False
-        self.session_view.pack_forget()
-        self.store_view = StoreView(self.session_view.master, self)
-        self.store_view.pack(fill="both", expand=True, padx=22, pady=12)
-        self.close_play_btn.pack(side="right")
-        self._show_home_mascot()
+        if self.store_view:
+            return
+        self.store_view = StoreView(self.session_view.master, self, owned)
+        self._pack_store()
+        self.focus_set()
+        self._sync_navigation()
+
+    def _pack_store(self):
+        self.store_view.pack(side="left", fill="both", expand=True,
+                             padx=(22, max(22, self.winfo_width() // 5)), pady=12)
 
     def _destroy_store(self):
         if self.store_view is not None:
@@ -765,38 +1218,110 @@ class Launcher(tk.Tk):
             self.store_view = None
 
     def _open_play(self, section):
+        self.focus_set()
         self._destroy_store()
         self._destroy_history()
         self.play_view_open = True
         self._show_home_mascot()
         self.section.set(section)
+        if section == "koth" and not self.koth_panel._connected():
+            self.koth_menu.step = "category"
+            self.koth_menu.cursor = self.koth_category.get()
+            self.koth_menu.render()
+        if section == "tournaments":
+            self.tournaments.categories.select("official")
+            self.tournaments.point(self.tournaments.categories)
+        if section == "casual":
+            self.match_viewport.after(10, self.match_viewport.yview_moveto, 0)
+            if not (self.backend.running or self._after_sync or self._after_allow):
+                self.battle_step = "connection"
+                self.transport_expanded = False
+                self.transport_cursor = self.casual_transport.get()
+            self._point_battle()
         self._select_section()
         self.session_view.pack(fill="both", expand=True)
-        self.close_play_btn.pack(side="right")
-        if self.section.get() == "casual":
-            self._rooms_refresh()
+        self._sync_navigation()
+        self.match_card.after(40, self.match_card.refresh)
 
     def _close_play(self):
+        if self.profile_inventory:
+            self._close_profile_inventory()
+            return
+        if self.history_view:
+            self._destroy_history()
+            return
+        if self.profile_view and self.profile_view.edit is not None:
+            self.profile_view.adjust("back")
+            return
+        if self.profile_view:
+            self._close_profile()
+            return
+        if self.extra_view:
+            self.extra_view.destroy()
+            self.extra_view = None
+        self.focus_set()
+        if self.section.get() == "casual":
+            self._close_zerotier_rooms()
+            self._watch_target = self._watch_details = None
+            self.rooms_tree.selection_remove(*self.rooms_tree.selection())
         self._destroy_store()
         self._destroy_history()
         self.play_view_open = False
         self.session_view.pack_forget()
-        self.close_play_btn.pack_forget()
+        self._sync_navigation()
         self._show_home_mascot()
+        self._redraw_background()
 
-    def _show_guide(self, title, content):
-        messagebox.showinfo(tr(title), tr(content), parent=self)
+    def _side_panel(self, title, background, width):
+        panel = self.extra_view = SidePanel(self.session_view.master, tr(title), background, width)
+        panel.pack(anchor="nw", padx=22, pady=12)
+        self.focus_set()
+        self._sync_navigation()
+        return panel
+
+    def open_missions(self):
+        panel = self._side_panel("menu.missions", "misiones.png", 365)
+        panel.session = self.backend.session
+        body = panel.body
+        status = tk.Label(body, bg=PANEL, fg=TEXT, wraplength=340, justify="left")
+        status.pack(anchor="w", pady=8)
+        if not self.backend.session:
+            login = PillButton(body, text=tr("acct.login"), command=self.open_account)
+            login.pack(fill="x")
+            panel.controls([login])
+            return
+        bars = {}
+        for key, goal in (("total", 3), ("wins", 5)):
+            label = tk.Label(body, bg=PANEL, fg=TEXT, font=("Segoe UI", 11, "bold"))
+            label.pack(anchor="w", pady=(10, 4))
+            progress = ttk.Progressbar(body, maximum=goal)
+            progress.pack(fill="x", pady=(0, 10))
+            bars[key] = label, progress, goal
+
+        def done(stats, error):
+            if not panel.winfo_exists():
+                return
+            refresh.configure(state="normal")
+            status.configure(text=tr("history.error" if error else "missions.progress"))
+            if not error:
+                for key, (label, progress, goal) in bars.items():
+                    value = min(stats[key], goal)
+                    label.configure(text=f"{tr('stats.' + key)}   {value} / {goal}", fg=GREEN if value == goal else TEXT)
+                    progress.configure(value=value)
+
+        def load(force=True):
+            refresh.configure(state="disabled")
+            status.configure(text=tr("history.loading"))
+            self.profile_cache.load(self, done, force)
+
+        refresh = PillButton(body, text=tr("store.refresh"), command=load)
+        refresh.pack(fill="x", pady=8)
+        panel.controls([refresh])
+        load(False)
 
     def open_games(self):
-        if self.games_window is not None and self.games_window.winfo_exists():
-            self.games_window.deiconify()
-            self.games_window.lift()
-            return
-        window = self.games_window = tk.Toplevel(self, bg=BG)
-        window.title(tr("games.catalog"))
-        window.minsize(600, 300)
-        content = tk.Frame(window, bg=BG, padx=18, pady=16)
-        content.pack(fill="both", expand=True)
+        window = self._side_panel("menu.games", "juegos.png", 565)
+        content = window.body
         buttons = {}
         for crc, game in core.GAMES.items():
             card = RoundFrame(content, radius=14, padx=14, pady=10)
@@ -841,12 +1366,34 @@ class Launcher(tk.Tk):
         tk.Label(content, textvariable=status, bg=BG, fg=TEXT, anchor="w", justify="left",
                  wraplength=550).pack(fill="x", pady=(8, 0))
 
+        window.controls([b for pair in buttons.values() for b in pair] + [validate])
+
     def _download_bios(self, window, game, url, button, status):
-        filename = filedialog.asksaveasfilename(parent=window, title=tr("games.bios_save"),
+        def automatic():
+            folder = Path.home() / "Downloads"
+            try:
+                folder.mkdir(exist_ok=True)
+                path = folder / f"{game.upper()}-BIOS.bin"
+                suffix = 1
+                while path.exists():
+                    path = folder / f"{game.upper()}-BIOS-{suffix}.bin"
+                    suffix += 1
+            except OSError as exc:
+                status.set(tr("games.bios_failed", error=exc))
+                return
+            self._save_catalog_bios(window, game, url, button, status, path)
+
+        def choose():
+            filename = filedialog.asksaveasfilename(parent=window, title=tr("games.bios_save"),
                                                initialfile=f"{game.upper()}-BIOS.bin", defaultextension=".bin",
                                                filetypes=[("BIOS", "*.bin"), ("*", "*")])
-        if not filename:
-            return
+            if filename:
+                self._save_catalog_bios(window, game, url, button, status, filename)
+
+        self._options = ActionPrompt(self, tr("games.bios_save"), [
+            (tr("games.save_default"), automatic), (tr("games.save_as"), choose)])
+
+    def _save_catalog_bios(self, window, game, url, button, status, filename):
         button.configure(state="disabled")
         status.set(tr("games.bios_downloading", game=game.upper()))
 
@@ -903,12 +1450,23 @@ class Launcher(tk.Tk):
 
     def _build_background(self, head, body, *columns, sidebar_mascot=None):
         self._redraw_background = lambda: None
-        previews = ((self.rooms_preview, self.rooms_tree), (self.koth_panel.list_background, self.koth_panel.tree))
+        previews = [(self.rooms_preview, self.rooms_tree), (self.koth_panel.list_background, self.koth_panel.tree)]
+        for tree in (self.tournaments.listing, self.tournaments.bracket):
+            preview = self._tree_preview(tree)
+            previews.append((preview, tree))
+            # Rows can arrive asynchronously after the background is already visible.
+            scroll = tree.scrollbar
+            def changed(first, last, t=tree, p=preview, bar=scroll):
+                bar.set(first, last)
+                self._sync_tree_preview(p, t)
+            tree.configure(yscrollcommand=changed)
         if Image is None:
             return
-        backdrop_canvases = [canvas for canvas in (self.brand, self.account_banner, self.home_mascot, sidebar_mascot)
+        backdrop_canvases = [canvas for canvas in (self.brand, self.account_banner, self._storm, self.home_mascot, sidebar_mascot)
                             if canvas is not None]
-        default_path = Path(__file__).with_name("assets") / "background" / "background1.png"
+        assets = Path(__file__).with_name("assets")
+        default_path = assets / "Banner_Menu" / "menu1.png"
+        fallback_path = assets / "background" / "background1.png"
         artwork = None
         loaded_id = None
         layers = []
@@ -925,26 +1483,12 @@ class Launcher(tk.Tk):
             pending = None
             body_top = body.winfo_y() - head.winfo_y()
             width, height = body.winfo_width(), body_top + body.winfo_height()
-            if not self.v["show_background"].get():
-                for _frame, layer in layers:
-                    layer.configure(image="")
-                    layer.background_image = None
-                for canvas in backdrop_canvases:
-                    canvas.itemconfigure("backdrop", image="")
-                    canvas.background_image = None
-                for preview, _tree in previews:
-                    preview.artwork = None
-                    preview.place_forget()
-                return
             if min(width, height) <= 1:
                 return
-            selected_id = self.v["background_id"].get()
-            source_key = selected_id, self.background_revision
+            source_key = self._menu_background()
             if source_key != loaded_id:
                 loaded_id, artwork = source_key, None
-                candidates = [default_path]
-                if selected_id.isascii() and selected_id.isdecimal():
-                    candidates.insert(0, core.DATA_DIR / "backgrounds" / f"{selected_id}.png")
+                candidates = [assets / "Banner_Menu" / source_key, default_path, fallback_path]
                 for path in candidates:
                     try:
                         with Image.open(path) as source:
@@ -952,7 +1496,7 @@ class Launcher(tk.Tk):
                             background.alpha_composite(source.convert("RGBA"))
                     except OSError:
                         continue
-                    if path == default_path:
+                    if path == fallback_path:
                         background = background.crop((0, 28, background.width, background.height))
                     background = background.convert("RGB")
                     artwork = Image.blend(background, Image.new("RGB", background.size, BG), 0.22)
@@ -960,12 +1504,18 @@ class Launcher(tk.Tk):
             if artwork is None:
                 return
             resample = getattr(Image, "Resampling", Image).LANCZOS
-            fitted = ImageOps.fit(artwork, (width, height), method=resample)
+            profile = self.profile_view
+            if profile and profile.winfo_ismapped() and profile.scene is not None:
+                fitted = fit_scene(profile.scene, (width, height), profile.layout)
+            else:
+                fitted = ImageOps.fit(artwork, (width, height), method=resample)
             def crop(frame):
                 x = frame.winfo_rootx() - head.winfo_rootx()
                 y = frame.winfo_rooty() - head.winfo_rooty()
                 return fitted.crop((x, y, x + frame.winfo_width(), y + frame.winfo_height()))
 
+            if profile and profile.winfo_ismapped():
+                profile.backdrop(crop(profile))
             for frame, layer in layers:
                 if frame.winfo_ismapped():
                     layer.background_image = ImageTk.PhotoImage(crop(frame), master=body)
@@ -1152,9 +1702,6 @@ class Launcher(tk.Tk):
         head.artwork_columns = ()
         brand_parent = account_parent = head
         poster = None
-        title_font = tkfont.Font(font=("Segoe UI", 21, "bold"))
-        subtitle_font = tkfont.Font(font=("Segoe UI", 8, "bold"))
-        subtitle = tr("subtitle")
         self._brand_logo = None
         if Image is not None:
             logo_path = Path(__file__).with_name("assets") / "logo_naruto.png"
@@ -1171,12 +1718,23 @@ class Launcher(tk.Tk):
             account_parent = tk.Frame(head, bg=BG)
             head.artwork_columns = (brand_parent, account_parent)
             poster = tk.Canvas(head, bg=BG, bd=0, highlightthickness=0)
-            poster.image = None
+            poster.image = poster.artwork = None
             slide_job = None
 
-            def place_poster(brand_width):
-                if poster.image is not None:
-                    poster.place(x=22 + brand_width + 20, rely=.5, anchor="w", bordermode="outside")
+            def layout_header(_event=None):
+                available = max(0, head.winfo_width() - 44)
+                brand_width = self.brand.winfo_reqwidth()
+                if _event is not None and poster.artwork is not None:
+                    set_poster(poster.artwork)
+                    return
+                news_width = poster.image.width() + 32 if poster.image else 0
+                if news_width and available >= brand_width + news_width + 320:
+                    poster.place(x=22 + brand_width + 16, rely=.5, anchor="w", bordermode="outside")
+                else:
+                    poster.place_forget()
+                    news_width = 0
+                brand_parent.place_configure(relwidth=0, width=brand_width)
+                account_parent.place_configure(relwidth=0, width=max(1, available - brand_width - news_width))
 
             def stop_slide(_event=None):
                 nonlocal slide_job
@@ -1186,15 +1744,16 @@ class Launcher(tk.Tk):
 
             def set_poster(artwork, direction=0):
                 stop_slide()
+                poster.artwork = artwork
                 if artwork is None:
                     poster.delete("all")
                     poster.image = None
                     poster.place_forget()
-                    brand_parent.place_configure(width=-22)
-                    account_parent.place_configure(width=-22)
+                    layout_header()
                     return
                 resample = getattr(Image, "Resampling", Image).LANCZOS
-                scale = min(124 / artwork.height, 280 / artwork.width)
+                room = head.winfo_width() - 44 - self.brand.winfo_reqwidth() - 32 - 350
+                scale = min(124 / artwork.height, max(90, min(room, 280)) / artwork.width)
                 size = (max(1, round(artwork.width * scale)), max(1, round(artwork.height * scale)))
                 previous = poster.image
                 poster.image = ImageTk.PhotoImage(artwork.resize(size, resample), master=poster)
@@ -1221,10 +1780,7 @@ class Launcher(tk.Tk):
                             poster.delete(outgoing)
 
                     slide()
-                half_width = (size[0] + 1) // 2
-                brand_parent.place_configure(width=-half_width - 20 - 22)
-                account_parent.place_configure(width=-half_width - 8 - 22)
-                place_poster(self.brand.winfo_width())
+                layout_header()
 
             poster.bind("<Destroy>", stop_slide, add="+")
 
@@ -1234,35 +1790,40 @@ class Launcher(tk.Tk):
                                  height=64, bordermode="outside")
         if self._brand_logo is None and hasattr(self, "_app_icon"):
             self._brand_logo = self._app_icon.subsample(8, 8)
-        title_x = self._brand_logo.width() + 16 if self._brand_logo else 18
-        width = title_x + max(title_font.measure("UN5 NETPLAY"), subtitle_font.measure(subtitle)) + 4
-        self.brand = tk.Canvas(brand_parent, width=width, height=64, bg=BG, bd=0, highlightthickness=0)
+        self.brand = self._make_brand(brand_parent)
         self.brand.pack(side="left")
-        self.brand.create_image(0, 0, anchor="nw", tags="backdrop")
-        if self._brand_logo:
-            self.brand.create_image(0, 32, image=self._brand_logo, anchor="w")
-        else:
-            self.brand.create_rectangle(0, 10, 5, 54, fill=ACCENT, outline="")
-        for text, y, font, color in (
-            ("UN5 NETPLAY", 22, title_font, TEXT), (subtitle, 49, subtitle_font, TEXT),
-        ):
-            tag = "subtitle" if y == 49 else "title"
-            self.brand.create_text(title_x + 1, y + 1, text=text, anchor="w", font=font, fill=BG, tags=tag)
-            self.brand.create_text(title_x, y, text=text, anchor="w", font=font, fill=color, tags=tag)
-        self.brand.bind("<Configure>", lambda event: self.brand.itemconfigure(
-            "subtitle", width=max(1, event.width - title_x - 4)), add="+")
         if poster is not None:
-            self.brand.bind("<Configure>", lambda event: place_poster(event.width), add="+")
+            head.bind("<Configure>", layout_header, add="+")
             self._rotate_header_news(poster, set_poster)
-        self.brand.fonts = title_font, subtitle_font
-        self._account_strip(account_parent)
+        self._home_account = self._account_strip(account_parent)
         return head
+
+    def _make_brand(self, parent):
+        font = tkfont.Font(font=("Segoe UI", 21, "bold"))
+        subtitle = tkfont.Font(font=("Segoe UI", 11, "bold"))
+        title_x = self._brand_logo.width() + 16 if self._brand_logo else 18
+        width = title_x + font.measure(APP_NAME) + 4
+        brand = tk.Canvas(parent, width=width, height=64, bg=BG, bd=0, highlightthickness=0)
+        brand.create_image(0, 0, anchor="nw", tags="backdrop")
+        if self._brand_logo:
+            brand.create_image(0, 32, image=self._brand_logo, anchor="w")
+        else:
+            brand.create_rectangle(0, 10, 5, 54, fill=ACCENT, outline="")
+        for text, y, face, color, tag in (
+            (APP_NAME, 20, font, TEXT, "title"),
+            (APP_SUBTITLE, 50, subtitle, ACCENT_HI, "subtitle"),
+        ):
+            for offset, fill in ((1, BG), (0, color)):
+                brand.create_text(title_x + offset, y + offset, text=text, anchor="w",
+                                  font=face, fill=fill, tags=tag)
+        brand.fonts = font, subtitle
+        return brand
 
     # ---- faixa da conta (cabecalho)
     def _account_strip(self, parent):
         self.account_banner = None
         if self._build_account_banner(parent):
-            return
+            return self.account_banner
         strip = RoundFrame(parent, radius=16, padx=12, pady=7, stretch=False)
         strip.pack(side="right")
         inner = strip.inner
@@ -1279,6 +1840,7 @@ class Launcher(tk.Tk):
         for w in (strip, inner, self.acct_av, box, self.acct_name, self.acct_sub):
             w.configure(cursor="hand2")
             w.bind("<Button-1>", lambda _e: self.open_account())
+        return strip
 
     def _load_banner_frames(self, path, parent):
         frames = []
@@ -1331,6 +1893,8 @@ class Launcher(tk.Tk):
                            font=("Segoe UI", 10, "bold"), tags="account_name")
         canvas.create_text(60, height // 2 + 10, anchor="w", fill=ACCENT_HI,
                            font=("Segoe UI", 8, "bold"), tags="account_sub")
+        canvas.create_image(0, 32, anchor="e", tags="village_band")
+        canvas.create_image(0, 30, anchor="e", tags="country_flag")
         self._account_text(tr("acct.guest"), tr("acct.login"))
         canvas.bind("<Button-1>", lambda _event: self.open_account())
 
@@ -1361,6 +1925,7 @@ class Launcher(tk.Tk):
                 canvas.itemconfigure(banner, image="")
 
         def resize(event):
+            self._layout_origin_banner(event.width)
             canvas.delete("default_banner")
             _pill(canvas, event.width, height, PANEL, BORDER, tag="default_banner")
             canvas.tag_lower("default_banner", banner)
@@ -1374,25 +1939,83 @@ class Launcher(tk.Tk):
         self._reload_account_banner()
         return True
 
+    def _show_origin_banner(self):
+        canvas = self.account_banner
+        if canvas is None:
+            return
+        canvas.badge_images = []
+        for index, tag in enumerate(("village_band", "country_flag")):
+            image = ""
+            if self.backend.account and len(self.ninja_badges) > index:
+                item = self.ninja_badges[index]
+                image = tk.PhotoImage(master=canvas, data=item.get("band", item["icon"]))
+                canvas.badge_images.append(image)
+            canvas.itemconfigure(tag, image=image)
+        self._layout_origin_banner(canvas.winfo_width())
+
+    def _layout_origin_banner(self, width):
+        canvas = self.account_banner
+        right = width - 15
+        for tag, image in zip(("village_band", "country_flag"), getattr(canvas, "badge_images", ())):
+            canvas.coords(tag, right, 32 if tag == "village_band" else 30)
+            right -= image.width() + 9
+        for tag in ("account_name", "account_sub"):
+            text = getattr(canvas, tag, "")
+            font = tkfont.Font(font=canvas.itemcget(tag, "font"))
+            limit = max(20, right - 60)
+            if font.measure(text) > limit:
+                while text and font.measure(text + "…") > limit:
+                    text = text[:-1]
+                text += "…"
+            canvas.itemconfigure(tag, text=text)
+
     def _account_text(self, name=None, subtitle=None):
         if self.account_banner is not None:
             if name is not None:
-                self.account_banner.itemconfigure("account_name", text=name)
+                self.account_banner.account_name = name
             if subtitle is not None:
-                self.account_banner.itemconfigure("account_sub", text=subtitle)
+                self.account_banner.account_sub = subtitle
+            self._layout_origin_banner(self.account_banner.winfo_width())
         else:
             if name is not None:
                 self.acct_name.configure(text=name)
             if subtitle is not None:
                 self.acct_sub.configure(text=subtitle)
 
-    def open_account(self):
+    def open_account(self, public=None):
         if self.dialog is not None and self.dialog.winfo_exists():
             self.dialog.lift()
             return
-        if self.backend.account:
-            self.load_store_balance()
-        self.dialog = (ProfileDialog if self.backend.account else DiscordDialog)(self)
+        if not self.backend.account:
+            self.dialog = DiscordDialog(self)
+            return
+        if self.profile_view and self.profile_view.public and not public:
+            self._close_profile()
+        if self.profile_view or self.backend.running:
+            return
+        for view in (self.extra_view, self.store_view, self.session_view):
+            if view:
+                view.pack_forget()
+        self.profile_view = ProfileView(self.session_view.master, self, public)
+        self.profile_view.pack(fill="both", expand=True)
+        self.profile_view.focus_set()
+        self._sync_navigation()
+
+    def _close_profile(self):
+        if self.profile_inventory:
+            self._close_profile_inventory()
+        self._destroy_history()
+        self.profile_view.destroy()
+        self.profile_view = None
+        self.focus_set()
+        if self.extra_view:
+            self.extra_view.pack(anchor="nw", padx=22, pady=12)
+        elif self.store_view:
+            self._pack_store()
+        elif self.play_view_open:
+            self.session_view.pack(fill="both", expand=True)
+        self._sync_navigation()
+        self._redraw_background()
 
     def load_store_balance(self):
         session = self.backend.session
@@ -1419,25 +2042,39 @@ class Launcher(tk.Tk):
 
     def _refresh_account(self):
         acc, png = self.backend.account, self.backend.avatar_png
-        if acc and self.backend.session:
-            self.history_nav.pack(side="left", after=self.help_nav)
-            self.store_nav.pack(side="left", after=self.history_nav)
-        else:
-            self.history_nav.pack_forget()
-            self.store_nav.pack_forget()
+        if self._home_nav is self._storm:
+            self._home_nav.draw()
+        self._sync_navigation()
         self._balance_request = None
         self._account_text(acc["nick"] if acc else tr("acct.guest"),
                            tr("acct.profile") if acc else tr("acct.login"))
         self.load_store_balance()
+        self._show_origin_banner()
         self.acct_av.set(png if acc else None, acc["nick"][:1] if acc else "?")
         self._nick_hint()
         self._sync_admin()
         self._set_buttons(self.backend.running)           # PREPARE so existe para o dono
 
     def _on_acct(self, op, ok, err):
+        if self.profile_cache.session != self.backend.session:
+            self.profile_cache.clear()
+        if not self.backend.account or (ok and op in ("login", "restore")):
+            self.social_session = self.backend.session if self.backend.account else None
+            if isinstance(self._options, PlayerMenu):
+                self._options.close()
+            self.players_panel.sync()
+        if self.profile_view:
+            self.profile_view.on_result(op, ok, err)
+        if self.extra_view and self.extra_view.background_file == "misiones.png" and self.extra_view.session != self.backend.session:
+            self.extra_view.destroy()
+            self.extra_view = None
+            if not self.profile_view:
+                self.open_missions()
         view = self.history_view or self.store_view
         if view is not None and (not self.backend.account or view.session != self.backend.session):
             self._close_play()
+        if not self.backend.account or (op == "login" and ok):
+            self.ninja_badges = []
         self._refresh_account()
         if op == "restore":
             if ok:
@@ -1448,6 +2085,58 @@ class Launcher(tk.Tk):
             self._log(tr("log.signed_out"), "info")
         if self.dialog is not None and self.dialog.winfo_exists():
             self.dialog.on_result(op, ok, err)
+        if self._ninja and self._ninja.session != self.backend.session:
+            self._ninja.close()
+        if ok and op in ("restore", "login"):
+            self._load_ninja()
+            self.profile_cache.load(self)
+
+    def _load_ninja(self, edit=False):
+        session = self.backend.session
+        if not session or not self.backend.account:
+            return
+
+        request = self._ninja_request = object()
+
+        def ready(data, error, retries=2):
+            if (request is not self._ninja_request or session != self.backend.session
+                    or not self.backend.account or self._ninja):
+                return
+            if error or not isinstance(data, dict):
+                self._log(tr("ninja.error"), "warn")
+                if edit:
+                    messagebox.showwarning(tr("ninja.review"), tr("ninja.error"), parent=self)
+                return
+            self.ninja_badges = data.get("badges", [])
+            self._show_origin_banner()
+            if data.get("complete") and not edit:
+                if self.profile_view:
+                    self.profile_view.show_badges()
+                return
+            if not all(data.get(field) for field in ("villages", "countries", "icons")):
+                self._log(tr("ninja.error"), "warn")
+                return
+            if (self._options or self.dialog or self.backend.running or self._other_grab()
+                    or (self.play_view_open and not edit)):
+                self.after(800, lambda: ready(data, None, retries))
+                return
+            panel = NinjaOrigin(self, data, session)
+            self._ninja = panel
+            try:
+                panel.present()
+            except tk.TclError as exc:
+                # Tk can reject the grab while another window is closing.
+                panel.close()
+                if retries:
+                    self.after(200, lambda: ready(data, None, retries - 1))
+                else:
+                    self._log(f"{tr('ninja.error')} ({exc})", "warn")
+                    messagebox.showwarning(tr("ninja.review"), tr("ninja.error"), parent=self)
+            except Exception:
+                panel.close()
+                raise
+
+        self._window_task(self, lambda: ninja_request(session, edit=edit), ready)
 
     def _card(self, parent, number, title):
         card = RoundFrame(parent, radius=18, padx=16, pady=14)
@@ -1467,12 +2156,43 @@ class Launcher(tk.Tk):
                  justify="left").pack(anchor="w", pady=(5, 0))
 
     # ---- card unico: jogador + partida + executar (o nick vem do Discord: nao ha campo)
+    def _scroll_match_card(self, event):
+        widget = event.widget
+        if self.profile_view and str(widget).startswith(str(self.profile_view)):
+            direction = -1 if event.num == 4 or event.delta > 0 else 1
+            self.profile_view.navigate("left" if direction < 0 else "right")
+            return "break"
+        while widget is not None:
+            if widget == self.match_viewport:
+                step = -1 if event.num == 4 or event.delta > 0 else 1
+                widget.yview_scroll(step, "units")
+                return
+            widget = getattr(widget, "master", None)
+
     def _card_main(self, parent):
-        card = RoundFrame(parent, radius=18, padx=16, pady=14)
-        card.pack(side="top", fill="x", anchor="n")
+        viewport = self.match_viewport = tk.Canvas(parent, bg=BG, bd=0, highlightthickness=0, height=1)
+        scroll = ttk.Scrollbar(parent, orient="vertical", command=viewport.yview)
+        viewport.configure(yscrollcommand=scroll.set)
+        viewport.pack(fill="x")
+        card = self.match_card = RoundFrame(viewport, radius=18, padx=16, pady=8)
+        window = viewport.create_window(0, 0, anchor="nw", window=card, width=360)
+
+        def fit_card(_event):
+            height = card.winfo_reqheight()
+            if height > parent.winfo_height():
+                scroll.pack(side="right", fill="y", before=viewport)
+            else:
+                scroll.pack_forget()
+                viewport.yview_moveto(0)
+            width = viewport.winfo_width()
+            viewport.itemconfigure(window, width=width)
+            viewport.configure(height=height, scrollregion=(0, 0, width, height))
+
+        for widget in (card, parent, viewport):
+            widget.bind("<Configure>", fit_card, add="+")
         inner = card.inner
-        tk.Label(inner, text=tr("card.match"), bg=PANEL, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w",
-                                                                                                    pady=(0, 6))
+        self.match_title = tk.Label(inner, bg=PANEL, fg=TEXT, font=("Segoe UI", 11, "bold"))
+        self.match_title.pack(anchor="w", pady=(0, 6))
 
         tk.Label(inner, text=tr("playing_as"), bg=PANEL, fg=ACCENT, font=("Segoe UI", 8, "bold")).pack(anchor="w",
                                                                                                      pady=(2, 3))
@@ -1483,38 +2203,62 @@ class Launcher(tk.Tk):
                                  justify="left", wraplength=300)
         self.nick_sub.pack(anchor="w", pady=(2, 0))
 
-        self.casual_box = tk.Frame(inner, bg=PANEL)
-        self.casual_box.pack(fill='x')
-        Segmented(self.casual_box, [('netplay', 'Netplay'), ('p2p', 'P2P'), ('zerotier', 'ZeroTier')], self.casual_transport,
-                  self._change_transport).pack(fill='x', pady=(8, 0))
-        game_row = tk.Frame(self.casual_box, bg=PANEL)
-        game_row.pack(fill="x", pady=(8, 0))
-        tk.Label(game_row, text=tr("koth.game"), bg=PANEL, fg=TEXT).pack(side="left")
-        pvp_game = self.v["pvp_game"]
-        self.pvp_game_picker = ttk.Combobox(game_row, textvariable=pvp_game, values=("UN5", "UN6"),
-                                           state="readonly", width=8)
-        self.pvp_game_picker.pack(side="right")
-        if pvp_game.get() not in ("UN5", "UN6"):
-            pvp_game.set(core.DEFAULTS["pvp_game"])
-        self._note(self.casual_box, tr("note.delay"))
+        self.transport_headers = tk.Frame(inner, bg=PANEL)
+        self.transport_headers.pack(fill="x", pady=(4, 0))
+        self.transport_cursor = self.casual_transport.get()
+        self.transport_buttons = {}
+        self.battle_step = "action" if self.backend.running else "connection"
+        self.transport_expanded = self.battle_step != "connection"
+        self.action_cursor = "create"
+        self._watch_target = self._watch_details = None
+        self._watch_retry = 0
+        for key, name in (("netplay", "Netplay"), ("p2p", "P2P"), ("zerotier", "ZeroTier")):
+            button = tk.Button(self.transport_headers, anchor="w", relief="flat", bd=0,
+                               highlightthickness=1, highlightbackground=PANEL, highlightcolor=ACCENT,
+                               activebackground=ACCENT_HI, activeforeground=ON_ACCENT,
+                               font=("Segoe UI", 10, "bold"), cursor="hand2", padx=7, pady=2,
+                               compound="left", image=self._spacer, command=lambda k=key: self._toggle_transport(k))
+            button.pack(fill="x", pady=1)
+            self.transport_buttons[key] = (button, name)
 
-        self.mode_box = tk.Frame(inner, bg=PANEL)
+        self.match_details = tk.Frame(self.transport_headers, bg=PANEL)
+        self.casual_box = tk.Frame(self.match_details, bg=PANEL)
+        self.casual_box.pack(fill="x")
+        if self.v["pvp_game"].get() not in ("UN5", "UN6"):
+            self.v["pvp_game"].set(core.DEFAULTS["pvp_game"])
+        self.game_cursor = self.v["pvp_game"].get()
+        self._label(self.casual_box, tr("koth.game"))
+        self.battle_buttons = {}
+        self.battle_actions = tk.Frame(self.casual_box, bg=PANEL)
+        for key in ("UN5", "UN6", "create", "search"):
+            game = key in ("UN5", "UN6")
+            command = self._choose_game if game else self._battle_action
+            button = tk.Button(self.casual_box if game else self.battle_actions, anchor="w",
+                               text=key if game else tr("battle." + key), image=self._spacer,
+                               compound="left", padx=14, pady=4, bg=BG if game else BORDER,
+                               fg=TEXT, activebackground=ACCENT, activeforeground=ON_ACCENT,
+                               highlightthickness=0, bd=0, cursor="hand2", font=("Segoe UI", 10, "bold"),
+                               command=lambda k=key, fn=command: fn(k))
+            button.pack(fill="x", pady=1)
+            self.battle_buttons[key] = button
+        self._point_battle()
+        self._boot_row(self.battle_actions)
+
+        self.mode_box = tk.Frame(self.match_details, bg=PANEL)
         self.mode_box.pack(fill="x")
-        self.host_box = tk.Frame(self.mode_box, bg=PANEL)
-        self._note(self.host_box, tr("note.host"))
         self.koth_box = tk.Frame(self.mode_box, bg=PANEL)
-        Segmented(self.koth_box, [('casual', tr('nav.casual')), ('official', tr('koth.official'))],
-                  self.koth_category, lambda: self.koth_panel.render_events()).pack(fill='x', pady=(8, 0))
-        self.koth_hint = tk.Label(self.koth_box, text=tr('koth.pick'), bg=PANEL, fg=TEXT, wraplength=300,
+        self.koth_menu = KothMenu(self.koth_box, self)
+        self.koth_menu.pack(fill="x")
+        self.koth_controls = tk.Frame(self.koth_box, bg=PANEL)
+        self.koth_hint = tk.Label(self.koth_controls, text=tr('koth.pick'), bg=PANEL, fg=TEXT, wraplength=300,
                                   justify='left', anchor='w', font=('Segoe UI', 10, 'bold'))
         self.koth_hint.pack(fill='x', pady=(8, 0))
-        self._note(self.koth_box, tr('koth.join_hint'))
         self.tournament_box = tk.Frame(self.mode_box, bg=PANEL)
 
-        self.match_divider = tk.Frame(inner, bg=BORDER, height=1)
-        self.match_divider.pack(fill="x", pady=(14, 12))
+        self.match_divider = tk.Frame(self.match_details, bg=BORDER, height=1)
+        self.match_divider.pack(fill="x", pady=(6, 6))
 
-        self.play_actions = tk.Frame(inner, bg=PANEL)
+        self.play_actions = tk.Frame(self.match_details, bg=PANEL)
         self.play_actions.pack(fill="x")
         self.start_btn = PillButton(self.play_actions, text=tr("btn.start_host"), style="Accent.TButton", command=self.start)
         self.start_btn.pack(fill="x", pady=(0, 6))
@@ -1537,12 +2281,9 @@ class Launcher(tk.Tk):
         self.pvp_allow_button = ttk.Checkbutton(self.pvp_spectator_panel, text=tr('pvp_watch.allow'),
                                                variable=self.pvp_allow_spectators)
         self.pvp_allow_button.pack(anchor='w')
-        self.pvp_watch_button = PillButton(self.pvp_spectator_panel, text=tr('pvp_watch.watch'), command=self.watch_pvp)
+        self.pvp_watch_button = PillButton(self.pvp_spectator_panel, text=tr('battle.invite'), command=self.watch_pvp_invitation)
         self.pvp_watch_button.pack(side='left', fill='x', expand=True)
         self.pvp_copy_button = PillButton(self.pvp_spectator_panel, text=tr('pvp_watch.copy'), command=self.copy_pvp_invite)
-        self.pvp_copy_button.pack(side='left', fill='x', expand=True)
-        self.hill_btn = PillButton(self.play_actions, text=tr("koth.manual"), command=self.hill)
-        self.hill_btn.pack(fill="x", pady=(6, 0))
 
         # PREPARAR PARTIDA e Ferramentas: so para o dono (ver _sync_admin)
         self.admin_box = tk.Frame(inner, bg=PANEL)
@@ -1592,7 +2333,9 @@ class Launcher(tk.Tk):
 
         top = tk.Frame(inner, bg=PANEL)
         top.pack(fill="x", pady=(0, 8))
-        tk.Label(top, text=tr("rooms.title"), bg=PANEL, fg=TEXT, font=("Segoe UI", 14, "bold")).pack(side="left")
+        self.rooms_title = tk.Label(top, bg=PANEL, fg=TEXT, font=("Segoe UI", 14, "bold"),
+                                    image=self._pointer, compound="left")
+        self.rooms_title.pack(side="left")
         PillButton(top, text=tr('nat.title'), style='Small.TButton',
                    command=self._nat_dialog).pack(side='left', padx=8)
         self.zt_room_actions = tk.Frame(top, bg=PANEL)
@@ -1635,9 +2378,10 @@ class Launcher(tk.Tk):
         self.rooms_hint = tk.Label(footer, bg=PANEL, fg=DIM, font=("Segoe UI", 8),
                                    anchor="w", justify="left", wraplength=380)
         self.rooms_hint.pack(side="left", fill="x", expand=True)
+        self._room_hint = ""
         self.join_btn = PillButton(footer, text=tr("rooms.join"), style="Small.TButton",
-                                   command=lambda: self.start("guest"), state="disabled")
-        self.join_btn.pack(side="right")
+                                   command=self._enter_room, state="disabled")
+        self.join_btn.pack(side="right", before=self.rooms_hint)
 
     def open_console(self):
         if self.console_window is not None:
@@ -1678,10 +2422,35 @@ class Launcher(tk.Tk):
         self._set_status(self.status_key, self.status_color)
         for text, tag in self._history:
             self._write(text, tag)
+        buttons = list(reversed(top.pack_slaves()))
+        index = 0
+
+        def navigate(key):
+            nonlocal index
+            if key == "back":
+                self._close_console()
+                return "break"
+            if key == "accept":
+                buttons[index].invoke()
+            elif key in ("left", "right"):
+                index = (index + (1 if key == "right" else -1)) % len(buttons)
+            elif key in ("up", "down"):
+                self.console.yview_scroll(3 if key == "down" else -3, "units")
+            for i, button in enumerate(buttons):
+                button.configure(highlightthickness=2, highlightbackground=ACCENT if index == i else PANEL)
+            return "break"
+
+        window.navigate = navigate
+        for symbol, key in (("Up", "up"), ("Down", "down"), ("Left", "left"), ("Right", "right"),
+                            ("Escape", "back"), ("Return", "accept")):
+            window.bind("<" + symbol + ">", lambda e, k=key: navigate(k))
+        window.focus_set()
+        navigate(None)
 
     def _close_console(self):
         self.console_window.destroy()
         self.console_window = self.console = self.console_status = None
+        self.focus_set()
 
     # ================================================================ dicas
     def _nick_hint(self):
@@ -1737,10 +2506,125 @@ class Launcher(tk.Tk):
         button = PillButton(dialog, text=tr('nat.check'), command=run)
         button.pack(pady=(0, 18))
 
-    def _change_transport(self):
-        self.rooms_tree.selection_remove(*self.rooms_tree.selection())
+    def _battle_step(self, step):
+        self.battle_step = step
+        self.transport_expanded = step != "connection"
+        if step != "rooms":
+            self.rooms_tree.selection_remove(*self.rooms_tree.selection())
+            self._watch_target = self._watch_details = None
+            self._close_zerotier_rooms()
         self._sync_mode()
-        self._rooms_refresh()
+        self.match_card.after(40, self.match_card.refresh)
+        self._point_battle()
+        if step == "rooms":
+            self._rooms_refresh()
+            if not self.rooms_tree.selection():
+                self._select_battle_room()
+                self.pick_room()
+            self.rooms_tree.after_idle(self.rooms_tree.focus_set)
+
+    def _choose_game(self, game):
+        self.game_cursor = game
+        self.v["pvp_game"].set(game)
+        self.action_cursor = "create"
+        self._battle_step("action")
+
+    def _find_match(self):
+        self.action_cursor = "search"
+        self._battle_step("rooms")
+
+    def _battle_action(self, key):
+        if key == "search":
+            self._find_match()
+        else:
+            self.action_cursor = "create"
+            if self.battle_step == "rooms":
+                self._battle_step("action")
+            self.start("host")
+
+    def _point_battle(self):
+        step = self.battle_step
+        cursor = {"connection": self.transport_cursor, "game": self.game_cursor,
+                  "action": self.action_cursor, "rooms": "search"}[step]
+        buttons = {k: b for k, (b, _) in self.transport_buttons.items()}
+        buttons.update(self.battle_buttons)
+        for key, b in buttons.items():
+            b.configure(image=self._pointer if step != "rooms" and key == cursor else self._spacer)
+        for key in ("UN5", "UN6"):
+            active = step in ("action", "rooms") and key == self.v["pvp_game"].get()
+            buttons[key].configure(fg=ACCENT_HI if active else TEXT)
+
+        self._reveal_match_button(buttons[cursor])
+
+    def _reveal_match_button(self, target):
+        def reveal():
+            viewport = self.match_viewport
+            if not target.winfo_ismapped():
+                return
+            top = target.winfo_rooty() - viewport.winfo_rooty()
+            bottom = top + target.winfo_height() - viewport.winfo_height()
+            delta = min(0, top - 4) or max(0, bottom + 4)
+            if delta:
+                viewport.yview_moveto((viewport.canvasy(0) + delta) / max(1, viewport.bbox("all")[3]))
+
+        self.match_viewport.after(30, reveal)
+
+    def _navigate_battle(self, key):
+        step = self.battle_step
+        if key in ("back", "left"):
+            if step == "connection":
+                self._close_play()
+            else:
+                self._battle_step({"rooms": "action", "action": "game", "game": "connection"}[step])
+            return
+        if step == "rooms":
+            if key == "accept":
+                self._enter_room()
+            elif key in ("up", "down", "right"):
+                self.rooms_tree.focus_set()
+                self._select_battle_room({"up": -1, "down": 1, "right": 0}[key])
+            return
+        if step == "action" and key == "right" and self.action_cursor == "search":
+            self.battle_buttons["search"].invoke()
+            return
+        if key in ("up", "down"):
+            choices = {"connection": tuple(self.transport_buttons), "game": ("UN5", "UN6"),
+                       "action": ("create", "search")}[step]
+            attr = {"connection": "transport_cursor", "game": "game_cursor", "action": "action_cursor"}[step]
+            index = choices.index(getattr(self, attr)) + (1 if key == "down" else -1)
+            setattr(self, attr, choices[index % len(choices)])
+            self._point_battle()
+        elif key == "accept" or (key == "right" and step != "action"):
+            if step == "connection":
+                self.transport_buttons[self.transport_cursor][0].invoke()
+            elif step == "game":
+                self.battle_buttons[self.game_cursor].invoke()
+            else:
+                self.battle_buttons[self.action_cursor].invoke()
+
+    def _toggle_transport(self, key):
+        collapse = key == self.casual_transport.get() and self.transport_expanded
+        self.transport_cursor = key
+        self.casual_transport.set(key)
+        self.game_cursor = self.v["pvp_game"].get()
+        self._battle_step("connection" if collapse else "game")
+
+    def _layout_transports(self, casual):
+        selected = self.casual_transport.get()
+        self.match_details.pack_forget()
+        for key, (button, name) in self.transport_buttons.items():
+            if not casual:
+                button.pack_forget()
+                continue
+            active = key == selected
+            arrow = "▾" if active and self.transport_expanded else "▸"
+            button.configure(text=f"{arrow}   {name}", bg=ACCENT if active else BORDER,
+                             fg=ON_ACCENT if active else TEXT)
+            button.pack(fill="x", pady=1)
+        if not casual:
+            self.match_details.pack(fill="x")
+        elif self.transport_expanded:
+            self.match_details.pack(fill="x", after=self.transport_buttons[selected][0], pady=(0, 2))
 
     def _sync_mode(self):
         if self._koth_pending or (self.backend.running and self.backend.session_role == 'hill'):
@@ -1748,15 +2632,33 @@ class Launcher(tk.Tk):
         mode = self.v['mode'].get()
         casual = mode in ('host', 'guest')
         self.section.set('casual' if casual else mode)
+        self.match_title.configure(text=tr("battle.title" if casual else "nav.koth" if mode == "koth" else "nav.tournaments"))
+        self._refresh_spectator_controls()
+        self._redraw_background()
+        hill_live = mode == "koth" and self.koth_panel._connected()
+        show_events = mode == "koth" and (hill_live or self.koth_menu.step == "events")
+        if show_events:
+            self.koth_controls.pack(fill="x")
+        else:
+            self.koth_controls.pack_forget()
+        if hill_live:
+            self.koth_menu.pack_forget()
+        elif not self.koth_menu.winfo_manager():
+            self.koth_menu.pack(fill="x", before=self.koth_controls if show_events else None)
+        self._layout_transports(casual)
+        if casual and self.battle_step in ("action", "rooms"):
+            self.battle_actions.pack(fill="x", pady=(5, 0))
+        else:
+            self.battle_actions.pack_forget()
+        if mode == "tournaments" or show_events or (casual and self.battle_step in ("action", "rooms")):
+            self.play_actions.pack(fill="x")
+        else:
+            self.play_actions.pack_forget()
         if casual:
             self.casual_box.pack(fill='x', before=self.match_divider)
         else:
             self.casual_box.pack_forget()
         direct = casual and self.casual_transport.get() == 'zerotier'
-        if casual and not direct:
-            self.host_box.pack(fill='x')
-        else:
-            self.host_box.pack_forget()
         if mode == 'koth':
             self.koth_box.pack(fill='x')
         else:
@@ -1765,17 +2667,14 @@ class Launcher(tk.Tk):
             self.tournament_box.pack(fill='x')
         else:
             self.tournament_box.pack_forget()
-        if direct:
+        if casual:
             self.mode_box.pack_forget()
         else:
             self.mode_box.pack(fill='x', before=self.match_divider)
-        for button in (self.start_btn, self.hill_btn):
-            button.pack_forget()
+        self.start_btn.pack_forget()
         self._show_stop()
-        if mode != 'tournaments':
-            self.start_btn.pack(fill='x', before=self.stop_btn, pady=(0, 6))
-        if mode == 'koth':
-            self.hill_btn.pack(fill='x', pady=(6, 0))
+        if show_events and not hill_live:
+            self.start_btn.pack(fill='x', pady=(0, 6))
         if mode == 'tournaments':
             self.tournaments.actions.pack(fill='x')
         else:
@@ -1784,14 +2683,24 @@ class Launcher(tk.Tk):
         for other in (self.rooms_panel, self.koth_panel, self.tournaments):
             if other != panel:
                 other.pack_forget()
-        panel.pack(side='top', fill='both', expand=True, pady=(0, 13))
-        if not casual:
+        if (casual and self.battle_step != "rooms") or (mode == "koth" and not show_events):
+            panel.pack_forget()
+        else:
+            panel.pack(side='top', fill='both', expand=True, pady=(0, 13))
+        if casual:
+            self.rooms_title.configure(text=f'{tr("rooms.title")} · {self.v["pvp_game"].get()}')
+        if show_events:
+            self.koth_panel.render_events()
+        if show_events or mode == "tournaments":
             panel.refresh()
         transport = self.casual_transport.get()
-        host_label = {'zerotier': 'nav.zt_host', 'p2p': 'nav.p2p_host'}.get(transport, 'nav.net_host')
         rooms_hint = {'zerotier': 'rooms.zt_hint', 'p2p': 'rooms.p2p_hint'}.get(transport, 'rooms.join_hint')
-        self.start_btn.configure(text=tr('koth.join' if mode == 'koth' else host_label))
-        self.rooms_hint.configure(text=tr(rooms_hint))
+        if mode == "koth":
+            watching = self.koth_menu.intent == "watch"
+            self.start_btn.configure(text=tr("koth.watch" if watching else "koth.join"),
+                                     command=self.watch_hill if watching else self.start)
+        self._room_hint = tr(rooms_hint)
+        self.rooms_hint.configure(text=self._room_hint)
         if casual and transport == 'p2p':
             self.ipv6_button.pack(side='right', before=self.rooms_status, padx=4)
             self.private_button.pack(side='right', before=self.rooms_status, padx=(8, 0))
@@ -1805,10 +2714,11 @@ class Launcher(tk.Tk):
             self._close_zerotier_rooms()
 
     def _show_stop(self):
-        if self.section.get() == 'tournaments' and not self.backend.running:
+        if not self.backend.running and not self._koth_pending:
             self.stop_btn.pack_forget()
         elif not self.stop_btn.winfo_manager():
-            self.stop_btn.pack(fill='x')
+            self.stop_btn.pack(fill='x', before=self.pvp_spectator_panel
+                               if self.pvp_spectator_panel.winfo_manager() else None)
 
     def _poll_pvp_controls(self):
         try:
@@ -1825,7 +2735,10 @@ class Launcher(tk.Tk):
             self.pvp_watch_button.configure(state='disabled' if running or self._after_sync or self.pvp_watch_pending else 'normal')
             self.pvp_allow_button.configure(state='disabled' if running else 'normal')
             invite = running and spectator.invitation_path(self.backend.stop_file).is_file()
-            self.pvp_copy_button.configure(state='normal' if invite else 'disabled')
+            if invite and not self.pvp_copy_button.winfo_manager():
+                self.pvp_copy_button.pack(side='left', fill='x', expand=True)
+            elif not invite:
+                self.pvp_copy_button.pack_forget()
         else:
             self.pvp_spectator_panel.pack_forget()
 
@@ -1834,8 +2747,8 @@ class Launcher(tk.Tk):
         status = self.backend.restart_state if active_pvp else {}
         if active_pvp and not status:
             status = pvp_restart.read(pvp_restart.paths(self.backend.stop_file)[0])
-        if self.section.get() == 'casual' and not status:
-            status = {'phase': 'unavailable' if active_pvp else 'idle'}
+        if active_pvp and not status:
+            status = {'phase': 'unavailable'}
         if status == self.restart_status:
             return
         phase = status.get('phase')
@@ -1899,30 +2812,6 @@ class Launcher(tk.Tk):
         self.clipboard_clear()
         self.clipboard_append(invitation)
         messagebox.showinfo(tr('pvp_watch.copy'), tr('pvp_watch.copied'), parent=self)
-
-    def watch_pvp(self):
-        title = tr('pvp_watch.watch')
-        if self.backend.running or self._after_sync or self.pvp_watch_pending:
-            return
-        selection = self.rooms_tree.selection()
-        room = self.rooms_data.get(selection[0]) if selection else None
-        if room and not room.get('is_local'):
-            from netlink import Api, ServerError
-            direct = self.casual_transport.get() == 'zerotier'
-            self.pvp_watch_pending = True
-            zerotier_address = self.v['zerotier_address'].get().strip()
-
-            def resolve():
-                try:
-                    result = spectator.selected_pvp_room(room, direct=direct, api=Api(core.SERVER_URL),
-                                                         zerotier_address=zerotier_address)
-                    self.backend.q.put(('pvp_watch_room', result, None))
-                except (ServerError, OSError, ValueError, KeyError, TypeError) as error:
-                    self.backend.q.put(('pvp_watch_room', None, str(error)))
-
-            threading.Thread(target=resolve, daemon=True).start()
-            return
-        self.watch_pvp_invitation()
 
     def watch_pvp_invitation(self):
         title = tr('pvp_watch.watch')
@@ -1991,6 +2880,89 @@ class Launcher(tk.Tk):
         self.game = game
         return True
 
+    def _boot_row(self, parent):
+        boot_row = tk.Frame(parent, bg=PANEL)
+        boot_row.pack(fill="x", pady=(5, 0))
+        tk.Checkbutton(boot_row, text=tr("boot.auto"), variable=self.v["auto_pcsx2"], anchor="w",
+                       bg=PANEL, fg=TEXT, selectcolor=BG, activebackground=PANEL, activeforeground=ACCENT,
+                       command=self._save_boot_options).pack(side="left")
+        PillButton(boot_row, text=tr("boot.paths"), style="Small.TButton",
+                   command=self._boot_settings).pack(side="right")
+        return boot_row
+
+    def _save_boot_options(self):
+        core.save_config({**self.raw(), "ignore_desync": False})
+
+    def _boot_settings(self):
+        window = tk.Toplevel(self, bg=PANEL, padx=18, pady=16)
+        window.title(tr("boot.paths"))
+        window.transient(self)
+        window.columnconfigure(1, weight=1)
+        fields = {}
+
+        def choose(name):
+            path = filedialog.askopenfilename(parent=window, title=tr("boot.paths"),
+                                               filetypes=[("PCSX2", "*.exe" if os.name == "nt" else "*"),
+                                                          ("*", "*")] if name == "pcsx2_exe" else
+                                               [("PS2", "*.iso *.chd *.bin *.cso *.gz *.ISO *.CHD"), ("*", "*")])
+            if path:
+                fields[name].set(path)
+
+        for row, (name, label) in enumerate((("pcsx2_exe", "PCSX2"), ("disc_un5", "UN5"), ("disc_un6", "UN6"))):
+            fields[name] = tk.StringVar(window, value=self.v[name].get())
+            tk.Label(window, bg=PANEL, fg=TEXT, text=label).grid(row=row, column=0, sticky="w", padx=6)
+            entry = ttk.Entry(window, width=56, textvariable=fields[name])
+            entry.grid(row=row, column=1, sticky="ew", pady=4)
+            entry.xview_moveto(1)
+            ttk.Button(window, text="…", width=4, command=lambda k=name: choose(k)).grid(row=row, column=2, padx=6)
+        tk.Label(window, bg=PANEL, fg=MUTED, text=tr("boot.hint"), wraplength=520,
+                 justify="left").grid(row=3, columnspan=3, sticky="w", pady=10)
+
+        def save():
+            for name, field in fields.items():
+                path = field.get().strip()
+                if path and not Path(path).expanduser().is_file():
+                    messagebox.showerror("PCSX2", tr("boot.invalid", path=path), parent=window)
+                    return
+            for name, field in fields.items():
+                self.v[name].set(field.get().strip())
+            self._save_boot_options()
+            window.destroy()
+
+        ttk.Button(window, text=tr("boot.save"), command=save).grid(row=4, columnspan=3, sticky="e")
+        window.bind("<Escape>", lambda e: window.destroy())
+        window.grab_set()
+        self.wait_window(window)
+
+    def _boot_before_match(self, game, continue_match):
+        cfg = self.raw()
+        section = self.section.get()
+        cancelled = self._boot_cancel = threading.Event()
+        dialog = tk.Toplevel(self, bg=PANEL, padx=22, pady=16)
+        dialog.title("PCSX2")
+        dialog.transient(self)
+        tk.Label(dialog, bg=PANEL, fg=TEXT, text=tr("boot.wait", game=game.upper())).pack(pady=8)
+
+        def cancel():
+            cancelled.set()
+            self._boot_cancel = None
+            dialog.destroy()
+
+        def ready(result, error):
+            cancel()
+            if error:
+                messagebox.showerror("PCSX2", error, parent=self)
+                return
+            if result == game and self.play_view_open and self.section.get() == section:
+                self.game = game
+                continue_match()
+
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        dialog.bind("<Escape>", lambda e: cancel())
+        ttk.Button(dialog, text=tr("boot.cancel"), command=cancel).pack()
+        dialog.grab_set()
+        self._window_task(dialog, lambda: core.ensure_pcsx2(cfg, game, cancelled), ready)
+
     def _ensure_state_dir(self) -> bool:
         """A pasta de save do PCSX2 e achada sozinha. So se isso falhar o launcher pergunta (uma vez, fica salva)."""
         if Path(self.cfg()["state_dir"] or "?").is_dir():
@@ -2020,7 +2992,7 @@ class Launcher(tk.Tk):
         players = r.get("players") or {}
         host = players.get("host") or {}
         guest = players.get("guest") or {}
-        playing = r.get("status") == "playing"
+        playing = r.get("status") in ("playing", "full")
         if playing:
             phase_key = "phase." + str(r.get("phase"))
             status = tr(phase_key) if has(phase_key) else tr("room.in_match")
@@ -2103,7 +3075,7 @@ class Launcher(tk.Tk):
         return preview
 
     def _sync_tree_preview(self, preview, tree):
-        if not self.v["show_background"].get() or preview.artwork is None:
+        if preview.artwork is None:
             preview.place_forget()
             return
         artwork = preview.artwork
@@ -2118,7 +3090,11 @@ class Launcher(tk.Tk):
             right = min(artwork.width, x + tree.winfo_width())
             bottom = min(artwork.height, tree.winfo_y() + tree.winfo_height())
         else:
-            x, top, right, bottom = 0, 0, artwork.width, artwork.height
+            x, top = tree.winfo_x(), tree.winfo_y()
+            right, bottom = x + tree.winfo_width(), top + tree.winfo_height()
+            if tree in (self.tournaments.listing, self.tournaments.bracket):
+                # Keep column labels visible when the list is empty.
+                top += tkfont.nametofont("TkHeadingFont").metrics("linespace") + 9
         if right <= x or bottom <= top:
             preview.place_forget()
             return
@@ -2130,21 +3106,40 @@ class Launcher(tk.Tk):
         preview.place(x=x, y=top, width=right - x, height=bottom - top)
         preview.lift()
 
+    def _select_battle_room(self, delta=0, previous=None):
+        tree = self.rooms_tree
+        rows = tree.get_children()
+        if not rows:
+            return
+        selected = tree.selection()
+        current = previous or (selected[0] if selected else None)
+        if current in rows:
+            row = rows[(rows.index(current) + delta) % len(rows)]
+        else:
+            row = next((rid for rid in rows if self.rooms_data[rid].get("status") == "waiting"
+                        and not self.rooms_data[rid].get("is_local")), rows[0])
+        tree.selection_set(row)
+        tree.focus(row)
+        tree.see(row)
+
     def _rooms_refresh(self):
         if self.v['mode'].get() == 'koth':
-            self.koth_panel.tick()
+            if self.koth_panel._connected() or (self.play_view_open and self.koth_menu.step == 'events'):
+                self.koth_panel.tick()
             return
-        if self.section.get() == 'tournaments':
+        if not self.play_view_open or self.section.get() != 'casual' or self.battle_step != 'rooms':
             return
+        game = self.v["pvp_game"].get().lower()
         direct = self.casual_transport.get() == 'zerotier'
         if direct:
             address = self.v['zerotier_address'].get().strip()
             found, error = self._local_rooms(address)
         else:
-            self.backend.poll_rooms()
+            self.backend.poll_rooms(game)
             found, error = self.backend.online_rooms, self.backend.online_error
             p2p = self.casual_transport.get() == 'p2p'
             found = [room for room in found if is_p2p_room(room) == p2p]
+        found = [room for room in found if room.get("game") == game]
         self.rooms_data = {r["id"]: r for r in found}
         ids = [r["id"] for r in found]
         tree = self.rooms_tree
@@ -2153,8 +3148,7 @@ class Launcher(tk.Tk):
             tree.delete(*tree.get_children())
             for r in found:
                 tree.insert("", "end", iid=r["id"], text="")
-            if selected and selected[0] in self.rooms_data:
-                tree.selection_set(selected[0])
+            self._select_battle_room(previous=selected[0] if selected else None)
         for r in found:                                   # atualiza no lugar: nao pisca nem perde a selecao
             name, img, values, tags = self._room_row(r)
             tree.item(r["id"], text="  " + name, image=img, values=values, tags=tags)
@@ -2232,16 +3226,70 @@ class Launcher(tk.Tk):
             address = address.strip()
             self.start("guest", host_ip=prefix + address if address and "." not in address else address)
 
+    def _selected_battle_room(self):
+        if self.battle_step != "rooms" or not self.play_view_open or self.section.get() != "casual":
+            return None
+        selected = self.rooms_tree.selection()
+        room = self.rooms_data.get(selected[0]) if selected else None
+        game = self.v["pvp_game"].get().lower()
+        if room and not room.get("is_local") and room.get("game") == game:
+            return room
+        return None
+
+    def _watch_key(self, room):
+        if not room or room.get("status") not in ("playing", "full"):
+            return None
+        return (self.casual_transport.get(), room["id"], room.get("tag"), room["game"])
+
     def pick_room(self):
         busy = self.backend.running or self._after_sync or self._after_allow or self._koth_pending
         self.zt_ip_button.configure(state="disabled" if busy else "normal")
-        self.join_btn.configure(state="normal" if not busy and self._picked_room() else "disabled")
+        room = self._selected_battle_room()
+        target = self._watch_key(room)
+        if target != self._watch_target:
+            self._watch_target = target
+            self._watch_details = None
+            self._watch_retry = 0
+        label = "rooms.join"
+        enabled = bool(self._picked_room())
+        if target:
+            if not busy and not self.pvp_watch_pending and time.monotonic() >= self._watch_retry:
+                self._check_stream(room, target)
+            enabled = self._watch_details is not None
+            label = "pvp_watch.watch" if enabled else "battle.checking" if self.pvp_watch_pending else "battle.unavailable"
+        self.rooms_hint.configure(text="" if target else self._room_hint)
+        self.join_btn.configure(text=tr(label), state="normal" if enabled and not busy else "disabled")
+
+    def _check_stream(self, room, target):
+        from netlink import Api
+        self.pvp_watch_pending = True
+        address = self.v["zerotier_address"].get().strip()
+
+        def resolve():
+            return spectator.selected_pvp_room(room, direct=target[0] == "zerotier",
+                                               api=Api(core.SERVER_URL), zerotier_address=address)
+
+        def done(details, error):
+            self.pvp_watch_pending = False
+            if target == self._watch_target:
+                self._watch_details = details if not error and details and details[1] == target[3] else None
+                self._watch_retry = time.monotonic() + (20 if self._watch_details else 8)
+            self.pick_room()
+
+        self._window_task(self.rooms_tree, resolve, done)
+
+    def _enter_room(self):
+        if self.backend.running or self._after_sync or self._after_allow or self._koth_pending:
+            return
+        room = self._selected_battle_room()
+        if self._picked_room():
+            self.start("guest")
+        elif self._watch_details and self._watch_key(room) == self._watch_target:
+            self._begin_pvp_watch(self._watch_details)
 
     def _picked_room(self):
-        """The open room the player can join, or None."""
-        selected = self.rooms_tree.selection()
-        room = self.rooms_data.get(selected[0]) if selected else None
-        return room if room and room["status"] == "waiting" and not room.get("is_local") else None
+        room = self._selected_battle_room()
+        return room if room and room.get("status") == "waiting" else None
 
     # ================================================================ console / status
     def _write(self, text, tag=None):
@@ -2288,15 +3336,24 @@ class Launcher(tk.Tk):
             self.console_status.configure(text=label, fg=color)
 
     def _set_buttons(self, running):
+        if (self.section.get() == "koth" and not self.koth_panel._connected()
+                and not self.koth_menu.winfo_manager()):
+            self._sync_mode()
         self._show_stop()
         self.tournaments.sync_connect()
         running = running or self._koth_pending
         state = "disabled" if running else "normal"
-        for b in (self.load_btn, self.start_btn, self.solo_btn, self.pine_btn, self.release_btn, self.hill_btn):
+        for b in (self.load_btn, self.start_btn, self.solo_btn, self.pine_btn, self.release_btn):
             b.configure(state=state)
-        self.join_btn.configure(state="normal" if not running and self._picked_room() else "disabled")
-        self.zt_ip_button.configure(state=state)
-        self.pvp_game_picker.configure(state="disabled" if running else "readonly")
+        for button, _ in self.transport_buttons.values():
+            button.configure(state=state)
+        for button in self.battle_buttons.values():
+            button.configure(state=state)
+        if running:
+            self.join_btn.configure(state="disabled")
+            self.zt_ip_button.configure(state="disabled")
+        else:
+            self.pick_room()
         # PREPARE: so o dono (o servidor decide quem e o dono; o launcher so esconde o botao)
         self.prepare_btn.configure(state="normal" if (not running and self.backend.is_admin()) else "disabled")
         self.stop_btn.configure(state="normal" if running and not self._koth_pending else "disabled")
@@ -2437,14 +3494,14 @@ class Launcher(tk.Tk):
             button.pack(side='left', padx=(8, 0))
             scan_buttons.append(button)
         scan_job[0] = dialog.after(0, refresh_networks)
-        return lambda: address_for(selected_network.get())
+        return (lambda: address_for(selected_network.get())), network_box, scan_buttons
 
     def configure_zerotier(self):
         parent = self.dialog or self
         dialog = tk.Toplevel(parent, bg=PANEL, padx=20, pady=16)
         dialog.title(tr('zt.settings'))
         dialog.transient(parent)
-        get_address = self._zerotier_picker(dialog, self.v['zerotier_address'].get())
+        get_address, network_box, scans = self._zerotier_picker(dialog, self.v['zerotier_address'].get())
 
         def save():
             address = get_address()
@@ -2459,8 +3516,40 @@ class Launcher(tk.Tk):
             self._rooms_refresh()
             dialog.destroy()
 
-        PillButton(dialog, text=tr('zt.save'), command=save).pack(fill='x', pady=(12, 0))
+        save_button = PillButton(dialog, text=tr('zt.save'), command=save)
+        save_button.pack(fill='x', pady=(12, 0))
+        hint = tk.Label(dialog, bg=PANEL, fg=ACCENT, font=("Segoe UI", 10, "bold"))
+        hint.pack(pady=(8, 0))
+        targets = [network_box, *scans, save_button]
+        names = ["◀   " + tr("hill.address") + "   ▶", *(b.cget("text") for b in scans), tr("zt.save")]
+        cursor = 0
+
+        def navigate(key):
+            nonlocal cursor
+            if key == "back":
+                dialog.destroy()
+                return
+            if key in ("up", "down"):
+                cursor = (cursor + (1 if key == "down" else -1)) % len(targets)
+            elif cursor == 0 and key in ("left", "right", "accept"):
+                count = len(network_box.cget("values"))
+                network_box.current((network_box.current() + (-1 if key == "left" else 1)) % count)
+            elif key == "accept":
+                targets[cursor].invoke()
+                return
+            hint.configure(text="▸  " + names[cursor])
+
+        def clear(event):
+            if event.widget is dialog:
+                self._zt_settings = None
+
+        dialog.bind("<Destroy>", clear, add="+")
+        dialog.bind("<Escape>", lambda e: dialog.destroy())
+        dialog.navigate = navigate
+        navigate(None)
         dialog.grab_set()
+        self._zt_settings = dialog
+        network_box.focus_set()
 
     def _saved_zerotier_address(self):
         address = self.v['zerotier_address'].get().strip()
@@ -2542,15 +3631,29 @@ class Launcher(tk.Tk):
     def hill(self, event=None, *, observe=False):
         if self.backend.running or self._koth_pending or self._after_sync or self._after_allow or self.koth_panel.leave_busy:
             return
-        if not self._ensure_state_dir() or not self._pick_game():
+        if self._boot_cancel is not None or not self._ensure_state_dir():
             return
         expected = KOTH_STATES.get((event or {}).get('match_state'))
-        if expected and expected[0] != self.game:
-            return messagebox.showerror(tr('hill.title'),
-                                        tr('dlg.game_mismatch', room=expected[0].upper(), mine=self.game.upper()))
+        game = expected[0] if expected else self.koth_menu.game
+        automatic = self.v["auto_pcsx2"].get()
+        if not automatic:
+            if not self._pick_game():
+                return
+            if game != self.game:
+                return messagebox.showerror(tr('hill.title'),
+                                            tr('dlg.game_mismatch', room=game.upper(), mine=self.game.upper()))
+
+        def join(address, code, **options):
+            def proceed():
+                self._join_hill(DEFAULT_URL, address, code, event, **options)
+            if automatic:
+                self._boot_before_match(game, proceed)
+            else:
+                proceed()
+
         ticket = self.v['hill_ticket'].get().strip()
         if observe:
-            return self._join_hill(DEFAULT_URL, '0.0.0.0', ticket, event, observe=True)
+            return join('0.0.0.0', ticket, observe=True)
 
         dialog = tk.Toplevel(self, bg=PANEL, padx=20, pady=16)
         dialog.title(tr('hill.title'))
@@ -2605,7 +3708,7 @@ class Launcher(tk.Tk):
                 return
             self.v['hill_transport'].set(transport)
             dialog.destroy()
-            self._join_hill(DEFAULT_URL, address, code, event, name=name, transport=transport)
+            join(address, code, name=name, transport=transport)
 
         ttk.Button(dialog, text=tr('hill.connect'), command=connect).pack(fill='x', pady=(8, 0))
         dialog.grab_set()
@@ -2692,6 +3795,8 @@ class Launcher(tk.Tk):
             self._koth_pending = False
             self._spawn(args, tr('hill.title'), session_env={'UN5_HILL_TICKET': ticket,
                         'UN5_NETPLAY_SESSION': '' if observe else self.backend.session}, cfg=match_cfg)
+            if not self.backend.running:
+                self._set_buttons(False)
             self.koth_panel.display(event)
 
         self._after_sync = launch
@@ -2723,7 +3828,7 @@ class Launcher(tk.Tk):
             self._spawn(args, tr("run.load"))
 
     def start(self, role="host", *, host_ip=None):
-        if self._koth_pending or self.backend.running or self._after_sync or self._after_allow:
+        if self._boot_cancel is not None or self._koth_pending or self.backend.running or self._after_sync or self._after_allow:
             return
         section = self.section.get()
         direct = self.casual_transport.get() == 'zerotier'
@@ -2743,6 +3848,7 @@ class Launcher(tk.Tk):
         room = self._picked_room() if role == "guest" and host_ip is None else None
         if role == "guest" and room is None and host_ip is None:
             return messagebox.showinfo(tr("dlg.rooms"), tr("dlg.pick_room"))
+        direct_settings = None
         if direct:
             direct_settings = {'transport': 'zerotier', 'zerotier_address': address,
                                'zerotier_host': room['ip'] if room else host_ip or '',
@@ -2754,17 +3860,69 @@ class Launcher(tk.Tk):
             if host_ip is not None and host_ip != self.v["zerotier_host"].get():
                 self.v["zerotier_host"].set(host_ip)
                 core.save_config({**self.raw(), "ignore_desync": False})
-        if not self._ensure_state_dir() or not self._pick_game():
-            return
         room_game = room.get("game") if room else None
         expected_game = room_game if room_game in ("un5", "un6") else self.v["pvp_game"].get().lower()
+        if not self._ensure_state_dir():
+            return
+        if self.v["auto_pcsx2"].get():
+            def resume():
+                if room and (not self._picked_room() or self._picked_room()["id"] != room["id"]):
+                    messagebox.showinfo(tr("dlg.rooms"), tr("dlg.pick_room"), parent=self)
+                    return
+                self._start_battle(role, room, direct_settings)
+
+            self._boot_before_match(expected_game, resume)
+            return
+        if not self._pick_game():
+            return
         if expected_game != self.game:
             key = "dlg.game_mismatch" if room_game in ("un5", "un6") else "dlg.pvp_game_mismatch"
             return messagebox.showerror(tr("dlg.game_title"),
                                         tr(key, room=expected_game.upper(), mine=self.game.upper()))
 
+        self._start_battle(role, room, direct_settings)
+
+    def _start_challenge(self, invite, role):
+        if self.backend.running or self._after_sync or self._after_allow or self._boot_cancel or self._koth_pending:
+            return
+        if self.profile_view:
+            self._close_profile()
+        game = invite["game"].lower()
+        session = self.backend.session
+        self.casual_transport.set("p2p")
+        self._open_play("casual")
+        self._choose_game(invite["game"])
+        if not self._ensure_state_dir():
+            return
+
+        def launch():
+            if session != self.backend.session or self.backend.running:
+                return
+            cfg = self.cfg()
+            try:
+                args = core.make_args(dict(cfg, transport="challenge", test_code=invite["code"]),
+                                      role, cfg["state_file"])
+            except ValueError as error:
+                self._set_status("READY", MUTED)
+                return messagebox.showerror(tr("dlg.cannot_continue"), str(error), parent=self)
+            self._spawn(args, tr("social.challenge"), cfg=cfg)
+
+        def sync():
+            self.v["mode"].set(role)
+            self._sync_for_match(launch, sync=lambda: self.backend.sync_default(game))
+
+        if self.v["auto_pcsx2"].get():
+            self._boot_before_match(game, sync)
+        elif self._pick_game():
+            if self.game == game:
+                sync()
+            else:
+                messagebox.showerror(tr("dlg.game_title"), tr("dlg.pvp_game_mismatch",
+                                     room=game.upper(), mine=self.game.upper()), parent=self)
+
+    def _start_battle(self, role, room, direct_settings):
         self.v["mode"].set(role)
-        if direct:
+        if direct_settings is not None:
             cfg = {**self.cfg(), **direct_settings, 'game': self.game}
             return self._start_direct(cfg, role, tr('zt.title'), announced_tag=room.get('tag') if room else None)
 
@@ -2936,14 +4094,6 @@ class Launcher(tk.Tk):
                 kind = ev[0]
                 if kind == "line":
                     self._on_line(ev[1])
-                elif kind == 'pvp_watch_room':
-                    self.pvp_watch_pending = False
-                    if ev[2]:
-                        if messagebox.askyesno(tr('pvp_watch.watch'),
-                                               ev[2] + '\n\n' + tr('pvp_watch.manual'), parent=self):
-                            self.watch_pvp_invitation()
-                    else:
-                        self._begin_pvp_watch(ev[1])
                 elif kind == 'koth_events':
                     if ev[1] is self.koth_panel:
                         self.koth_panel.update_events(*ev[2:])
@@ -2993,6 +4143,7 @@ class Launcher(tk.Tk):
                             cont()
                     else:
                         self._koth_pending = False
+                        self._set_buttons(False)
                         self.koth_panel.display(self.koth_live_event)
                         self._set_status("READY", MUTED)
                         self._log(ev[2], "error")
@@ -3065,6 +4216,7 @@ class Launcher(tk.Tk):
             self.backend.publish_default(self.game)
 
     def _on_exit(self, code):
+        self.profile_cache.clear()
         self.match_connection = ""
         self._log(tr("log.finished", code=code), "success" if code in (0, None) else "error")
         self.backend.on_exit()
@@ -3079,8 +4231,12 @@ class Launcher(tk.Tk):
             self._set_status("READY", MUTED)
 
     def destroy(self):
+        if self._boot_cancel is not None:
+            self._boot_cancel.set()
         core.save_config({**self.raw(), "ignore_desync": False})   # o switch de debug nunca e salvo como ON
         self._close_zerotier_rooms()
+        if self._menu_pad:
+            self._menu_pad.close()
         self.backend.shutdown()
         super().destroy()
 

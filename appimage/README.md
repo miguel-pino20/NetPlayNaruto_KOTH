@@ -20,7 +20,14 @@ chmod +x UN5-Netplay-x86_64.AppImage
 ./UN5-Netplay-x86_64.AppImage
 ```
 
-Se abren PCSX2 y el launcher. Configura tu BIOS y juego en PCSX2 y habilita
+Por defecto se abren PCSX2 y el launcher. Para iniciar el juego al crear o unirte
+a una sala, entra en **Combate libre**, elige una conexión y el juego, y activa
+**Abrir PCSX2 automáticamente**. En **Rutas**, deja el ejecutable vacío para
+Flatpak y selecciona las imágenes de UN5 y UN6. Si PCSX2 ya estaba en su
+pantalla inicial, cierra esa ventana antes de crear la primera partida.
+Con la opción activa, el AppImage espera hasta que elijas crear o unirte.
+
+Configura tu BIOS y juego en PCSX2 y habilita
 **Settings → Advanced → Enable PINE**, slot **28011**, como con los scripts.
 Cierra antes otras instancias de PCSX2 para que use la configuración del script.
 El modo ZeroTier sigue requiriendo ZeroTier instalado y conectado a la red.

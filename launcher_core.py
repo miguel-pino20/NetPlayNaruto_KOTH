@@ -80,10 +80,13 @@ AVATAR_RETRY = 30.0                                    # s ate tentar baixar de 
 # O que o usuario realmente escolhe (e e salvo em %APPDATA%). state_dir so aparece se a pasta do PCSX2 nao for achada
 # sozinha. A sessao do Discord NAO fica aqui: tem arquivo proprio (session.json).
 # (chaves antigas salvas no json, como "nick", "delay" ou "session", sao ignoradas por load_config)
-DEFAULTS = dict(mode="host", control="p1", room_id="", ignore_desync=False, state_dir="", lang="", show_background=True,
+DEFAULTS = dict(mode="host", control="p1", room_id="", ignore_desync=False, state_dir="", lang="", menu_style="accordion", show_background=True,
                 hill_url="", hill_address="", hill_ticket="", hill_event_id="", hill_player_name="", hill_spectators=True, hill_transport="auto",
                 zerotier_address="", zerotier_host="", zerotier_role="host", background_id="",
-                character_id="", character_version="", banner_id="", banner_version="", pvp_game="UN6")
+                character_id="", character_version="", banner_id="", banner_version="", pvp_game="UN6",
+                auto_pcsx2=False, pcsx2_exe="", disc_un5="", disc_un6="")
+
+BOOT_KEYS = ("auto_pcsx2", "pcsx2_exe", "disc_un5", "disc_un6")
 
 # Valores fixos (antes eram campos na tela).
 FIXED = dict(pine_slot="28011", save_slot="1", load_slot="9", auto_copy=True, auto_load=True, fetch_state=True)
@@ -123,10 +126,91 @@ def detect_game(pine_slot):
     return GAMES.get(crc), crc
 
 
+def pcsx2_command(cfg, game):
+    """Build an argument vector, keeping disc names separate from command options."""
+    disc = Path(cfg.get(f"disc_{game}", "")).expanduser()
+    if not disc.is_file():
+        raise ValueError(tr("boot.disc_missing", game=game.upper()))
+    disc = disc.resolve()
+    exe = cfg.get("pcsx2_exe", "").strip()
+    if not exe and sys.platform.startswith("linux") and shutil.which("flatpak"):
+        if subprocess.run(["flatpak", "info", "net.pcsx2.PCSX2"], timeout=8,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            return ["bash", str(HERE / "2 - PCSX2 Flatpak.sh"), "--netplay-disc", str(disc)]
+    if not exe:
+        exe = shutil.which("pcsx2-qt") or shutil.which("pcsx2")
+    if not exe or not Path(exe).expanduser().is_file():
+        raise ValueError(tr("boot.exe_missing"))
+    return [str(Path(exe).expanduser().resolve()), "-batch", "-fastboot", "--", str(disc)]
+
+
+def _pine_game():
+    """None means no PINE listener. A connected but busy instance must not be duplicated."""
+    from pine import Pine, PineError
+    client = Pine(int(FIXED["pine_slot"]), timeout=1.5)
+    try:
+        try:
+            client.connect()
+        except PineError:
+            return None
+        status = client.status()
+        return (status, client.game_crc() if status in (0, 1) else "")
+    finally:
+        client.close()
+
+
+def ensure_pcsx2(cfg, game, cancelled, timeout=60):
+    """Called off the UI thread. Never stop a user's existing emulator."""
+    from pine import PineError
+    process = None
+    state = _pine_game()
+    if state is None:
+        command = pcsx2_command(cfg, game)
+        if cancelled.is_set():
+            return
+        env = os.environ.copy()
+        if getattr(sys, "frozen", False) or "APPIMAGE" in env:
+            for name in ("LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH",
+                         "QT_QPA_PLATFORM_PLUGIN_PATH", "APPIMAGE", "APPDIR", "ARGV0"):
+                env.pop(name, None)
+        process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif state[0] == 2:
+        raise RuntimeError(tr("boot.idle"))
+    deadline = time.monotonic() + timeout
+    while not cancelled.is_set():
+        if state is not None:
+            status, crc = state
+            if crc and crc not in ("0", "00000000"):
+                if GAMES.get(crc) != game:
+                    raise RuntimeError(tr("boot.wrong", game=game.upper(), crc=crc))
+                if status == 0:
+                    return game
+        if process is not None and process.poll() is not None:
+            raise RuntimeError(tr("boot.exited", code=process.returncode))
+        if time.monotonic() >= deadline:
+            raise RuntimeError(tr("boot.timeout", game=game.upper()))
+        if cancelled.wait(.4):
+            return
+        try:
+            state = _pine_game()
+        except (OSError, PineError):
+            state = None
+
+
 def load_config() -> dict:
     cfg = dict(DEFAULTS)
     try:   # chaves antigas (project_dir, symbols_path, hash_mask, delay, session, nick, ...) sao ignoradas
         cfg.update({k: v for k, v in json.loads(CONFIG_FILE.read_text(encoding="utf-8")).items() if k in DEFAULTS})
+    except (OSError, ValueError):
+        pass
+    # Older launchers rewrite launcher.json on exit and drop unknown settings.
+    try:
+        boot = json.loads(CONFIG_FILE.with_name("pcsx2.json").read_text(encoding="utf-8"))
+        if isinstance(boot, dict):
+            for key in BOOT_KEYS:
+                if isinstance(boot.get(key), type(DEFAULTS[key])):
+                    cfg[key] = boot[key]
     except (OSError, ValueError):
         pass
     if cfg.get('hill_url'):
@@ -140,7 +224,9 @@ def load_config() -> dict:
 
 def save_config(cfg: dict):
     try:
-        write_json(CONFIG_FILE, {k: cfg[k] for k in DEFAULTS if k in cfg}, private=True)
+        if all(k in cfg for k in BOOT_KEYS):
+            write_json(CONFIG_FILE.with_name("pcsx2.json"), {k: cfg[k] for k in BOOT_KEYS}, private=True)
+        write_json(CONFIG_FILE, {k: cfg[k] for k in DEFAULTS if k in cfg and k not in BOOT_KEYS}, private=True)
     except OSError:
         pass
 
@@ -233,7 +319,9 @@ def find_symbols(project: Path):
 def find_sstates_dir():
     home = Path.home()
     for p in (Path(r"C:\Program Files (x86)\PCSX2 QT\sstates"), Path(r"C:\Program Files\PCSX2\sstates"),
-              home / "Documents" / "PCSX2" / "sstates"):
+              home / "Documents" / "PCSX2" / "sstates",
+              home / ".var/app/net.pcsx2.PCSX2/config/PCSX2/sstates",
+              home / ".config/PCSX2/sstates"):
         if p.is_dir():
             return p
     return None
@@ -388,7 +476,7 @@ def make_args(cfg: dict, action: str, state_path=None):
 
     delay = MATCH_DELAY                                  # o guest segue o valor publicado pelo host
     direct = cfg.get('transport') == 'zerotier'
-    fetch = action == "guest" and bool(cfg.get("fetch_state", True)) and not direct and cfg.get("transport") != "ipv6"
+    fetch = action == "guest" and bool(cfg.get("fetch_state", True)) and not direct and cfg.get("transport") not in ("ipv6", "challenge")
     if not state_path or (not Path(state_path).is_file() and not fetch):
         raise ValueError(missing_state)
     args = [action, "--state", str(state_path), "--delay", delay, "--auto-delay"]
@@ -404,6 +492,12 @@ def make_args(cfg: dict, action: str, state_path=None):
         return args + zerotier_args(cfg, action)
     if cfg.get('transport') == 'ipv6':
         return args + ['--server', '', '--ipv6']
+    if cfg.get('transport') == 'challenge':
+        from netlink import test_code
+        args += ['--server', '', '--private-test', test_code(cfg['test_code'])]
+        if action == 'host':
+            return args + ['--port', HOST_PORT, '--no-announce', '--no-share-state']
+        return args + ['--bind-port', GUEST_BIND_PORT]
     if cfg.get('transport') == 'private-test':
         from netlink import test_code
         if action != 'host':
@@ -437,6 +531,7 @@ class Backend(DiscordMixin):
         self.stop_file = Path(os.environ.get("TEMP", str(HERE))) / f"un5_stop_{os.getpid()}.flag"
         self.online_rooms: list = []
         self.online_error = ""
+        self._online_game = None
         self._online_at = 0.0
         self._online_busy = False
         self.phase = ""                                  # fase real da partida (ver PHASE_RULES) ou "" = ainda nao sei
@@ -621,19 +716,30 @@ class Backend(DiscordMixin):
         threading.Thread(target=work, daemon=True).start()
 
     # ---------------------------------------------------------------- salas do servidor online
-    def poll_rooms(self):
+    def poll_rooms(self, game=None):
         """Chame com frequencia: a cada 3 s consulta o servidor (em thread) e atualiza online_rooms/online_error.
         online_rooms e SUBSTITUIDA (nunca editada) a cada resposta: quem compara por identidade sabe que mudou.
         Cada sala traz {id, nick, delay, tag, status, players:{host, guest}, phase, ping, elapsed, fetched}."""
-        if self._online_busy or time.monotonic() - self._online_at < 3.0:
+        if game not in (None, "un5", "un6"):
+            raise ValueError(game)
+        if self._online_busy:
+            return
+        if game != getattr(self, "_online_game", None):
+            self._online_game = game
+            self.online_rooms, self.online_error = [], ""
+            self._online_at = float("-inf")
+        if time.monotonic() - self._online_at < 3.0:
             return
         self._online_at, self._online_busy = time.monotonic(), True
 
         def work():
             try:
-                data = api_call(SERVER_URL, "GET", "/rooms", timeout=4.0)
+                path = f"/rooms?game={game}" if game else "/rooms"
+                data = api_call(SERVER_URL, "GET", path, timeout=4.0)
                 now = time.monotonic()
-                self.online_rooms = [dict(r, fetched=now) for r in data.get("rooms", []) if isinstance(r, dict) and r.get("game", "un5") in ("un5", "un6")]
+                self.online_rooms = [dict(r, fetched=now) for r in data.get("rooms", [])
+                                     if isinstance(r, dict) and r.get("game", "un5") in ("un5", "un6")
+                                     and (not game or r.get("game") == game)]
                 self.online_error = ""
             except Exception as exc:                      # noqa: BLE001 - mostrado no card Rooms
                 self.online_rooms, self.online_error = [], str(exc)

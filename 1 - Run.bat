@@ -75,7 +75,7 @@ goto failure
 :run
 echo.
 echo UN5 Netplay - usando el proyecto local, sin descargar actualizaciones de codigo.
-echo No se generara ningun EXE ni se abrira PCSX2 automaticamente.
+echo El inicio automatico de PCSX2 se configura en Combate libre.
 echo.
 "%UN5_PYTHON%" %UN5_PYTHON_ARGS% -I "%UN5_SOURCE_HELPER%" %*
 set "UN5_RESULT=%ERRORLEVEL%"

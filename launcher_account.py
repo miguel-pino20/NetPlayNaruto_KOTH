@@ -4,6 +4,11 @@
 from __future__ import annotations
 
 import io
+from collections import Counter
+from threading import Event
+import json
+from functools import lru_cache
+from pathlib import Path
 import re
 import time
 import tkinter as tk
@@ -14,12 +19,49 @@ from tkinter import messagebox, ttk
 from urllib.request import HTTPSHandler, build_opener
 
 from i18n import AUTO_LANG, LANGS, get_lang, tr
-from discord_auth import AccountError, NoRedirect, account_game_nick, api_call, ssl_context
+from discord_auth import fetch_avatar, AccountError, NoRedirect, api_call, ssl_context
 from koth_client import DEFAULT_URL
-from launcher_theme import ACCENT, BG, BORDER, DIM, GREEN, PANEL, RED, TEXT, AvatarView, PillButton, RoundFrame, Segmented, Switch
+from launcher_menu import ActionPrompt, SearchKeyboard
+from launcher_theme import ACCENT, BG, BORDER, DIM, GREEN, PANEL, RED, TEXT, PillButton, RoundFrame, Segmented, Switch
 
 
-class _Dialog(tk.Toplevel):
+class _AccountControls:
+    def preferences(self):
+        row = tk.Frame(self.body, bg=PANEL)
+        row.pack(fill="x", pady=(12, 0))
+        tk.Label(row, text=tr("lang.label"), bg=PANEL, fg=TEXT).pack(side="left")
+        codes = (AUTO_LANG, *LANGS)
+        languages = ttk.Combobox(row, values=(tr("lang.auto"), *LANGS.values()), state="readonly", width=15)
+        self.languages = languages
+        languages.current(codes.index(self.app.v["lang"].get()))
+        languages.pack(side="right")
+
+        def change_language(_event):
+            self.app.v["lang"].set(codes[languages.current()])
+            self.app._change_lang()
+
+        languages.bind("<<ComboboxSelected>>", change_language)
+        self.background_switch()
+
+    def background_switch(self):
+        self.background = Switch(self.body, tr("pf.background"), self.app.v["show_background"],
+                                 self.app._change_background)
+        self.background.pack(anchor="w", pady=(6, 0))
+
+    def button(self, parent, text, command, style="TButton"):
+        b = PillButton(parent, text=text, command=command, style=style)
+        self.buttons.append(b)
+        return b
+
+    def say(self, text, color=DIM):
+        self.msg.configure(text=text, fg=color)
+
+    def busy(self, on):
+        for b in self.buttons:
+            b.configure(state="disabled" if on else "normal")
+
+
+class _Dialog(_AccountControls, tk.Toplevel):
     def __init__(self, app, title, width=380):
         super().__init__(app)
         self.app, self.buttons = app, []
@@ -36,24 +78,6 @@ class _Dialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Escape>", lambda _e: self.close())
 
-    def preferences(self):
-        row = tk.Frame(self.body, bg=PANEL)
-        row.pack(fill="x", pady=(12, 0))
-        tk.Label(row, text=tr("lang.label"), bg=PANEL, fg=TEXT).pack(side="left")
-        codes = (AUTO_LANG, *LANGS)
-        languages = ttk.Combobox(row, values=(tr("lang.auto"), *LANGS.values()), state="readonly", width=15)
-        languages.current(codes.index(self.app.v["lang"].get()))
-        languages.pack(side="right")
-
-        def change_language(_event):
-            self.app.v["lang"].set(codes[languages.current()])
-            self.app._change_lang()
-
-        languages.bind("<<ComboboxSelected>>", change_language)
-        Switch(self.body, tr("pf.background"), self.app.v["show_background"],
-               self.app._change_background).pack(anchor="w", pady=(6, 0))
-        self.button(self.body, tr("zt.settings"), self.app.configure_zerotier).pack(fill="x", pady=(8, 0))
-
     def present(self):
         self.card.sync()
         self.update_idletasks()
@@ -66,18 +90,6 @@ class _Dialog(tk.Toplevel):
         if self.app.dialog is self:
             self.app.dialog = None
         self.destroy()
-
-    def button(self, parent, text, command, style="TButton"):
-        b = PillButton(parent, text=text, command=command, style=style)
-        self.buttons.append(b)
-        return b
-
-    def say(self, text, color=DIM):
-        self.msg.configure(text=text, fg=color)
-
-    def busy(self, on):
-        for b in self.buttons:
-            b.configure(state="disabled" if on else "normal")
 
     def on_result(self, op, ok, err):
         pass
@@ -96,8 +108,41 @@ class DiscordDialog(_Dialog):
         self.go.pack(fill="x", pady=(12, 0))
         self.preferences()
         self.copy = PillButton(self.body, text=tr("dc.copy"), style="Small.TButton", command=self.copy_link)
-        self.bind("<Return>", lambda _e: self.submit())
+        self.cursor = 0
         self.present()
+        self.focus_set()
+        self.navigate(None)
+        for sym, key in (("Up", "up"), ("Down", "down"), ("Left", "left"), ("Right", "right"), ("Return", "accept")):
+            for target in (self, self.languages):
+                target.bind("<" + sym + ">", lambda e, k=key: self.navigate(k))
+        self.languages.bind("<Escape>", lambda e: self.close() or "break")
+
+    def navigate(self, key):
+        controls = [self.go, self.languages, self.background]
+        if self.copy.winfo_manager():
+            controls.append(self.copy)
+        if key == "back":
+            self.close()
+            return
+        if key in ("up", "down"):
+            self.cursor += 1 if key == "down" else -1
+        self.cursor %= len(controls)
+        target = controls[self.cursor]
+        if target == self.languages and key in ("accept", "left", "right"):
+            step = -1 if key == "left" else 1
+            target.current((target.current() + step) % len(target["values"]))
+            target.event_generate("<<ComboboxSelected>>")
+        elif key == "accept":
+            target.invoke()
+        for widget in controls:
+            if widget != self.languages:
+                widget.configure(highlightthickness=2, highlightbackground=ACCENT if widget == target else PANEL)
+        if target == self.languages:
+            target.focus_set()
+            target.selection_range(0, "end")
+        else:
+            self.focus_set()
+        return "break"
 
     def submit(self):
         self.app.backend.acct_login_discord()
@@ -113,6 +158,7 @@ class DiscordDialog(_Dialog):
     def close(self):
         self.app.backend.acct_cancel_login()
         super().close()
+        self.app.focus_set()
 
     def on_result(self, op, ok, err):
         if op != "login":
@@ -127,43 +173,110 @@ class DiscordDialog(_Dialog):
             self.present()
 
 
-class ProfileDialog(_Dialog):
-    """Mostra a conta do Discord (nick e avatar vem de la) e deixa sair."""
+def profile_stats(session, cancelled):
+    counts = Counter()
+    characters = Counter()
+    victories = Counter()
+    portraits = {}
+    page = 1
+    while not cancelled.is_set():
+        path = "/api/netplay/history/?summary=1" if page == 1 else f"/api/netplay/history/?page={page}"
+        data = api_call(DEFAULT_URL, "GET", path, follow_redirects=False,
+                        extra_headers={"X-Netplay-Session": session, "Accept-Language": "es"})
+        # Older Tourney versions ignore summary and return the first page.
+        if page == 1 and "stats" in data:
+            return data["stats"]
+        if data["page"] != page:
+            raise ValueError("History changed during loading")
+        for fight in data["fights"]:
+            counts[{"Victoria": "wins", "Derrota": "losses", "Empate": "draws"}[fight["outcome"]]] += 1
+            players = fight["players"]
+            rivals = [i for i, player in enumerate(players) if player["name"] == fight["rival"]]
+            if len(players) != 2 or len(rivals) != 1:
+                continue
+            own = players[1 - rivals[0]]
+            name = (own.get("character") or "").strip()
+            if name:
+                characters[name] += 1
+                if fight["outcome"] == "Victoria":
+                    victories[name] += 1
+                if own.get("portrait"):
+                    portraits[name] = own["portrait"]
+        if page >= data["pages"]:
+            break
+        page += 1
+    total = sum(counts.values())
+    favorites = [
+        dict(name=name, uses=uses, wins=victories[name], rate=100 * victories[name] / uses,
+             portrait=portraits.get(name))
+        for name, uses in characters.most_common(5)
+    ]
+    return dict(total=total, wins=counts["wins"], losses=counts["losses"],
+                rate=100 * counts["wins"] / total if total else 0, favorites=favorites)
 
-    def __init__(self, app):
-        super().__init__(app, tr("pf.title"), width=400)
-        acc = app.backend.account
-        top = tk.Frame(self.body, bg=PANEL)
-        top.pack(fill="x")
-        self.av = AvatarView(top, 52, bg=PANEL)
-        self.av.pack(side="left")
-        info = tk.Frame(top, bg=PANEL)
-        info.pack(side="left", padx=(14, 0))
-        tk.Label(info, text=acc["nick"], bg=PANEL, fg=TEXT, font=("Segoe UI", 14, "bold")).pack(anchor="w")
-        if acc.get("username"):
-            tk.Label(info, text=f"@{acc['username']}  ·  Discord", bg=PANEL, fg=ACCENT,
-                     font=("Segoe UI", 8, "bold")).pack(anchor="w")
-        since = time.strftime("%Y-%m-%d", time.localtime(acc.get("created", 0)))
-        tk.Label(info, text=tr("pf.since", date=since), bg=PANEL, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w")
-        self.av.set(app.backend.avatar_png, acc["nick"][:1])
 
-        in_game = account_game_nick(acc) or tr("pf.default_name")
-        tk.Label(self.body, text=tr("pf.in_game", name=in_game), bg=PANEL, fg=TEXT,
-                 font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(14, 0))
-        tk.Label(self.body, text=tr("pf.note"), bg=PANEL, fg=DIM, font=("Segoe UI", 8), wraplength=350,
-                 justify="left").pack(anchor="w", pady=(4, 0))
-        self.msg.pack(fill="x", pady=(10, 0))
-        self.preferences()
-        self.button(self.body, tr("pf.signout"), self.logout, "Danger.TButton").pack(fill="x", pady=(10, 0))
-        self.present()
+@lru_cache(maxsize=32)
+def player_avatar(url):
+    return fetch_avatar(url)
 
-    def logout(self):
-        self.busy(True)
-        self.app.backend.acct_logout()
 
-    def on_result(self, op, ok, err):
-        if not self.app.backend.account:                 # saiu ou a sessao expirou
-            self.close()
+@lru_cache(maxsize=1)
+def portrait_paths():
+    """Older Tourney summaries only include names. Skip ambiguous variants."""
+    try:
+        chars = json.loads(Path(__file__).with_name("chars_un6.json").read_text(encoding="utf8"))["characters"]
+    except (OSError, ValueError, KeyError):
+        return {}
+    paths = {}
+    for code, item in chars.items():
+        name = item["name"]
+        paths[name] = None if name in paths else f"/static/characters/{code}.png"
+    return paths
+
+
+class ProfileCache:
+    """One in-flight request per launcher session, independent of view lifetime."""
+    def __init__(self):
+        self.session = None
+        self.stats = None
+        self.pending = None
+        self.callbacks = []
+        self.updated = 0
+
+    def clear(self):
+        if self.pending:
+            self.pending.set()
+        self.__init__()
+
+    def load(self, app, callback=None, force=False):
+        session = app.backend.session
+        if session != self.session:
+            self.clear()
+            self.session = session
+        if not session:
+            return
+        if self.stats is not None and not force:
+            if callback:
+                callback(self.stats, None)
+            if time.monotonic() - self.updated < 60:
+                return
+        if callback:
+            self.callbacks.append(callback)
+        if self.pending:
+            return
+        cancel = self.pending = Event()
+
+        def finished(stats, error):
+            if self.pending is not cancel or session != app.backend.session:
+                return
+            self.pending = None
+            if not error:
+                self.stats, self.updated = stats, time.monotonic()
+            callbacks, self.callbacks = self.callbacks, []
+            for done in callbacks:
+                done(stats, error)
+
+        app._window_task(app, lambda: profile_stats(session, cancel), finished)
 
 
 class FightHistory(tk.Frame):
@@ -201,6 +314,7 @@ class FightHistory(tk.Frame):
 
         actions = tk.Frame(self, bg=PANEL)
         actions.pack(fill="x", pady=(8, 0))
+        tk.Label(heading, bg=PANEL, fg=DIM, text=tr("history.keys")).pack(side="right", padx=12)
         self.previous = PillButton(actions, text=tr("history.previous"), command=lambda: self.load(self.page - 1))
         self.previous.pack(side="left")
         self.next = PillButton(actions, text=tr("history.next"), command=lambda: self.load(self.page + 1))
@@ -212,6 +326,12 @@ class FightHistory(tk.Frame):
     def scroll_cards(self, event):
         direction = -1 if event.num == 4 or event.delta > 0 else 1
         self.canvas.yview_scroll(direction, "units")
+
+    def navigate(self, key):
+        if key in ("up", "down"):
+            self.canvas.yview_scroll(2 if key == "down" else -2, "units")
+        elif key in ("left", "right", "accept"):
+            {"left": self.previous, "right": self.next, "accept": self.refresh}[key].invoke()
 
     def load(self, page):
         self.previous.configure(state="disabled")
@@ -252,7 +372,8 @@ class FightHistory(tk.Frame):
         self.app._window_task(self, work, finished)
 
     @staticmethod
-    def fetch_portrait(path):
+    @lru_cache(maxsize=32)
+    def fetch_portrait(path, size=64):
         if not re.fullmatch(r"/static/characters/[0-9]+(?:\.[a-f0-9]+)?\.png", path):
             return None
         try:
@@ -264,7 +385,7 @@ class FightHistory(tk.Frame):
                 with Image.open(io.BytesIO(data)) as source:
                     if source.format == "PNG" and max(source.size) <= 1024:
                         image = source.convert("RGBA")
-                        image.thumbnail((64, 64), Image.Resampling.LANCZOS)
+                        image.thumbnail((size, size), Image.Resampling.LANCZOS)
                         return image
         except (OSError, ValueError, ImportError):
             return None
@@ -305,7 +426,8 @@ class FightHistory(tk.Frame):
 
 
 class StoreView(ttk.Notebook):
-    def __init__(self, parent, app):
+    def __init__(self, parent, app, owned=False):
+        self.owned = owned
         super().__init__(parent, style="Store.TNotebook")
         self.session = app.backend.session
         categories = (("backgrounds", "store.title"), ("characters", "store.characters"),
@@ -315,13 +437,24 @@ class StoreView(ttk.Notebook):
             tab = tk.Frame(self, bg=PANEL)
             self.add(tab, text=tr(label))
             self.panels[str(tab)] = (tab, category)
+        # Intercept ttk's native arrow bindings when a tab was clicked with the mouse.
+        for symbol in ("Left", "Right", "Up", "Down"):
+            self.bind("<" + symbol + ">", app._keyboard_menu)
         self.bind("<<NotebookTabChanged>>", lambda _event: self.show_category(app))
         self.show_category(app)
 
     def show_category(self, app):
         tab, category = self.panels[self.select()]
         if not tab.winfo_children():
-            ProfileStore(tab, app, category).pack(fill="both", expand=True)
+            ProfileStore(tab, app, category, self.owned).pack(fill="both", expand=True)
+
+    def navigate(self, key):
+        if key in ("previous", "next"):
+            self.select((self.index("current") + (1 if key == "next" else -1)) % len(self.panels))
+            return
+        tab, _ = self.panels[self.select()]
+        if tab.winfo_children():
+            tab.winfo_children()[0].navigate(key)
 
     def set_balance(self, balance):
         for tab, _category in self.panels.values():
@@ -330,7 +463,10 @@ class StoreView(ttk.Notebook):
 
 
 class ProfileStore(tk.Frame):
-    def __init__(self, parent, app, category):
+    def __init__(self, parent, app, category, owned):
+        self.owned = owned
+        self.targets = []
+        self.cursor = 0
         super().__init__(parent, bg=PANEL, padx=16, pady=14)
         self.app = app
         self.session = app.backend.session
@@ -346,13 +482,17 @@ class ProfileStore(tk.Frame):
         self.preview_job = None
         self.balance_label = tk.Label(self, bg=PANEL, fg=TEXT, anchor="w")
         self.balance_label.pack(fill="x")
-        self.collection_filter = tk.StringVar(self, value="owned")
-        Segmented(self, [(key, tr(f"store.filter_{key}")) for key in ("owned", "shop")],
-                  self.collection_filter, command=self.filter_items).pack(anchor="w", pady=(8, 0))
+        title = tr("menu.inventory" if owned else "store.nav")
+        hints = tk.Frame(self, bg=PANEL)
+        hints.pack(anchor="w", pady=(6, 0))
+        for label in ({"text": title + "    ·    "}, {"textvariable": app._controls.store_hint}):
+            tk.Label(hints, **label, bg=PANEL, fg=ACCENT, font=("Segoe UI", 10, "bold")).pack(side="left")
         search_row = tk.Frame(self, bg=PANEL)
         search_row.pack(fill="x", pady=(8, 0))
         tk.Label(search_row, text=tr("store.search"), bg=PANEL, fg=TEXT).pack(side="left", padx=(0, 8))
         self.search = tk.StringVar(self)
+        self.keyboard = PillButton(search_row, text="⌨", style="Small.TButton", command=self.open_keyboard)
+        self.keyboard.pack(side="right", padx=4)
         ttk.Entry(search_row, textvariable=self.search).pack(side="left", fill="x", expand=True)
         listing = tk.Frame(self, bg=PANEL)
         listing.pack(fill="both", expand=True, pady=8)
@@ -361,7 +501,7 @@ class ProfileStore(tk.Frame):
             scroll.set(first, last)
             self.schedule_previews()
 
-        self.canvas = tk.Canvas(listing, bg=PANEL, bd=0, highlightthickness=0, yscrollcommand=view_changed)
+        self.canvas = tk.Canvas(listing, bg=PANEL, bd=0, height=1, highlightthickness=0, yscrollcommand=view_changed)
         scroll.configure(command=self.canvas.yview)
         scroll.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
@@ -371,7 +511,10 @@ class ProfileStore(tk.Frame):
             self.grid_frame.columnconfigure(column, weight=1, uniform="cards")
         grid_window = self.canvas.create_window(0, 0, window=self.grid_frame, anchor="nw")
         self.grid_frame.bind("<Configure>", lambda _event: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind("<Configure>", lambda event: self.canvas.itemconfigure(grid_window, width=event.width))
+        def layout(event):
+            self.canvas.itemconfigure(grid_window, width=event.width)
+            self.canvas.after_idle(self.reveal)
+        self.canvas.bind("<Configure>", layout)
         self.canvas.bind("<MouseWheel>", self.scroll_cards)
         self.canvas.bind("<Button-4>", self.scroll_cards)
         self.canvas.bind("<Button-5>", self.scroll_cards)
@@ -383,8 +526,11 @@ class ProfileStore(tk.Frame):
         actions.pack(fill="x", pady=(8, 0))
         self.refresh = PillButton(actions, text=tr("store.refresh"), command=self.load)
         self.refresh.pack(side="left")
-        PillButton(actions, text=tr("store.default_banner" if self.banners else "store.default_character" if self.characters else "store.default"),
-                   command=self.use_default).pack(side="left", padx=6)
+        self.default = PillButton(actions, text=tr("store.default_banner" if self.banners else "store.default_character" if self.characters else "store.default"),
+                   command=self.use_default)
+        if owned:
+            self.default.pack(side="left", padx=6)
+        self.filter_items()
         self.load()
 
     def destroy(self):
@@ -411,6 +557,7 @@ class ProfileStore(tk.Frame):
                         extra_headers={"X-Netplay-Session": self.session}, follow_redirects=False)
 
     def working(self, on):
+        self.default.configure(state="disabled" if on else "normal")
         self.refresh.configure(state="disabled" if on else "normal")
         for _label, button in self.cards.values():
             button.configure(state="disabled" if on else "normal")
@@ -445,8 +592,13 @@ class ProfileStore(tk.Frame):
         for item in self.items:
             card = tk.Frame(self.grid_frame, bg=BG, padx=10, pady=10, highlightbackground=BORDER,
                             highlightthickness=1)
-            image_box = tk.Frame(card, width=320 if self.banners else 240, height=76 if self.banners else 135, bg=BG)
-            image_box.pack(fill="x")
+            compact = self.app.winfo_height() < 725
+            image_box = tk.Frame(card, width=115 if compact else 320 if self.banners else 240,
+                                 height=85 if compact else 76 if self.banners else 135, bg=BG)
+            if compact:
+                image_box.pack(side="left", padx=(0, 8))
+            else:
+                image_box.pack(fill="x")
             image_box.pack_propagate(False)
             preview = tk.Label(image_box, text=tr("store.preview_loading"), bg=BG, fg=DIM)
             preview.pack(fill="both", expand=True)
@@ -497,6 +649,9 @@ class ProfileStore(tk.Frame):
                     self.animate_banner_preview(item["id"], preview, image)
                 else:
                     from PIL import ImageTk
+                    if preview.master.cget("width") == 115:
+                        image = image.copy()
+                        image.thumbnail((115, 85))
                     preview.image = ImageTk.PhotoImage(image, master=self)
                     preview.configure(text="", image=preview.image)
             self.schedule_previews()
@@ -518,6 +673,9 @@ class ProfileStore(tk.Frame):
                 timer = preview.after(250, play, index)
                 return
             artwork, delay = frames[index % len(frames)]
+            if preview.master.cget("width") == 115:
+                artwork = artwork.copy()
+                artwork.thumbnail((115, 85))
             preview.image = ImageTk.PhotoImage(artwork, master=preview)
             preview.configure(text="", image=preview.image)
             if len(frames) > 1:
@@ -537,13 +695,14 @@ class ProfileStore(tk.Frame):
 
     def filter_items(self):
         query = self.search_text(self.search.get().strip())
-        category = self.collection_filter.get()
+        self.targets = []
         visible = 0
         for item in sorted(self.items, key=lambda item: not item["owned"]):
             label, _button = self.cards[item["id"]]
             card = label.master
-            matches_category = item["owned"] == (category == "owned")
+            matches_category = item["owned"] == self.owned
             if matches_category and query in self.search_text(item["name"]):
+                self.targets.append(_button)
                 card.grid(row=visible // 2, column=visible % 2, sticky="nsew", padx=(0, 8), pady=(0, 8))
                 visible += 1
             else:
@@ -552,8 +711,73 @@ class ProfileStore(tk.Frame):
             self.no_matches.grid(row=0, column=0, columnspan=2, pady=16)
         else:
             self.no_matches.grid_remove()
+        self.article_count = visible
+        self.column = 0
+        self.targets.extend((self.refresh, self.keyboard))
+        if self.owned:
+            self.targets.append(self.default)
+        for i, button in enumerate(self.targets):
+            button.bind("<Motion>", lambda e, n=i: self.point(n) if n != self.cursor else None)
         self.canvas.yview_moveto(0)
+        self.point(0)
+        self.canvas.after_idle(self.reveal)
         self.schedule_previews()
+
+    def point(self, index):
+        self.cursor = index
+        if index < self.article_count:
+            self.column = index % 2
+        elif self.owned and self.targets[index] != self.keyboard:
+            self.column = int(self.targets[index] == self.default)
+        for i, button in enumerate(self.targets):
+            button.configure(highlightthickness=2, highlightbackground=ACCENT if i == self.cursor else BG)
+        self.reveal()
+
+    def reveal(self):
+        if not self.targets:
+            return
+        card = self.targets[self.cursor].master
+        if card.master == self.grid_frame and card.winfo_ismapped():
+            top = card.winfo_y()
+            bottom = top + card.winfo_height()
+            current = self.canvas.canvasy(0)
+            height = self.canvas.winfo_height()
+            if top < current or bottom > current + height:
+                y = top if top < current else bottom - height
+                self.canvas.yview_moveto(y / max(1, self.grid_frame.winfo_height()))
+
+    def open_keyboard(self):
+        self.app._options = SearchKeyboard(self.app, self.search)
+
+    def navigate(self, key):
+        if key == "refresh":
+            self.refresh.invoke()
+        elif key == "accept":
+            self.targets[self.cursor].invoke()
+        elif key in ("up", "down", "left", "right"):
+            self.point(self.neighbor(key))
+
+    def neighbor(self, key):
+        # Cards are row-major. The keyboard sits above them and actions below.
+        count, index = self.article_count, self.cursor
+        refresh, keyboard, default = count, count + 1, count + 2
+        if key in ("left", "right"):
+            if index < count:
+                target = index - index % 2 + int(key == "right")
+                return target if target < count else index
+            if self.owned and index != keyboard:
+                return default if key == "right" else refresh
+            return index
+        footer = default if self.owned and self.column else refresh
+        if index == keyboard:
+            return self.column if key == "down" and self.column < count else footer
+        if index >= count:
+            if key == "down" or self.column >= count:
+                return keyboard
+            return self.column + 2 * ((count - 1 - self.column) // 2)
+        if key == "up":
+            return index - 2 if index >= 2 else keyboard
+        return index + 2 if index + 2 < count else footer
 
     def load(self):
         self.working(True)
@@ -570,12 +794,13 @@ class ProfileStore(tk.Frame):
 
         self.app._window_task(self, lambda: self.request("GET"), finished)
 
-    def select(self, item):
+    def select(self, item, confirmed=False):
         locked = bool(item["price"] and not item["owned"])
-        if locked:
-            if not messagebox.askyesno(tr("store.nav"), tr("store.confirm", name=item["name"],
-                                                            points=item["price"]), parent=self):
-                return
+        if locked and not confirmed:
+            title = tr("store.confirm", name=item["name"], points=item["price"])
+            self.app._options = ActionPrompt(self.app, title, [
+                (tr("controls.accept"), lambda: self.select(item, confirmed=True))])
+            return
         self.working(True)
         self.status.configure(text=tr("store.preparing_banner" if self.banners else "store.preparing_character" if self.characters else "store.preparing"))
 
@@ -619,3 +844,178 @@ class ProfileStore(tk.Frame):
             self.working(False)
 
         self.app._window_task(self, work, finished)
+
+
+@lru_cache(maxsize=1)
+def village_symbols():
+    path = Path(__file__).with_name("assets") / "aldeas" / "symbols.json"
+    try:
+        return json.loads(path.read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def ninja_request(session, *, edit=False, selection=None):
+    path = "/api/netplay/ninja/"
+    if selection is None:
+        path += f"?lang={get_lang()}&edit={int(edit)}"
+    result = api_call(DEFAULT_URL, "GET" if selection is None else "POST", path, selection,
+                      extra_headers={"X-Netplay-Session": session}, follow_redirects=False)
+    if isinstance(result, dict) and result.get("badges"):
+        symbol = village_symbols().get(result.get("village"))
+        if symbol:
+            result["badges"][0].update(symbol)
+    return result
+
+
+def search_key(value):
+    return ''.join(c for c in unicodedata.normalize('NFKD', value.casefold()) if not unicodedata.combining(c))
+
+
+class NinjaOrigin(tk.Frame):
+    """Choose a village, then a country. Only the final confirmation writes data."""
+    def __init__(self, app, data, session):
+        super().__init__(app, bg=PANEL, highlightthickness=2, highlightbackground=BORDER, padx=20, pady=14)
+        self.stage = "village"
+        self.app, self.session, self.data = app, session, data
+        self.previous = app.focus_get()
+        self.selected = {key: data[key] for key in ("village", "country")}
+        self.images = {}
+        self.saving = False
+        account = app.backend.account
+        username = account.get("username") or account["nick"]
+        tk.Label(self, text=tr("ninja.hello", name=username), bg=PANEL, fg=ACCENT,
+                 font=("Segoe UI", 15, "bold"), wraplength=460).pack()
+        self.question = tk.Label(self, bg=PANEL, fg=TEXT, font=("Segoe UI", 12, "bold"))
+        self.question.pack(pady=(2, 9))
+        self.search = tk.StringVar(self)
+        self.filter_bar = tk.Frame(self, bg=PANEL)
+        tk.Label(self.filter_bar, text=tr("store.search"), bg=PANEL, fg=TEXT).pack(side="left", padx=(0, 10))
+        self.entry = ttk.Entry(self.filter_bar, textvariable=self.search)
+        self.entry.pack(side="left", fill="x", expand=True)
+        self.search.trace_add("write", self.filter)
+        self.listing = tk.Frame(self, bg=BG)
+        ttk.Style(self).configure("Origin.Treeview", rowheight=35)
+        self.tree = ttk.Treeview(self.listing, show="tree", selectmode="browse", height=6,
+                                 style="Origin.Treeview", takefocus=False)
+        self.tree.column("#0", width=455)
+        scroll = ttk.Scrollbar(self.listing, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.tree.bind("<Double-1>", lambda e: self.navigate("accept") if self.tree.identify_row(e.y) else None)
+        self.tree.bind("<ButtonRelease-1>", lambda e: self.entry.focus_set())
+        self.review = tk.Frame(self, bg=PANEL)
+        self.status = tk.Label(self, fg=RED, bg=PANEL, wraplength=460)
+        self.status.pack()
+        self.actions = tk.Frame(self, bg=PANEL)
+        self.actions.pack(fill="x", pady=(4, 0))
+        self.back = PillButton(self.actions, text=tr("controls.back"), command=lambda: self.navigate("back"))
+        self.back.pack(side="left")
+        self.next = PillButton(self.actions, text=tr("controls.accept"), style="Accent.TButton",
+                               command=lambda: self.navigate("accept"))
+        self.next.pack(side="right")
+
+    def present(self):
+        # Populate the panel before exposing any clickable controls.
+        self.page(self.stage)
+        self.place(relx=.5, rely=.5, anchor="center")
+        self.lift()
+        self.grab_set()
+        self.entry.focus_set()
+
+    def image(self, code):
+        if code not in self.images:
+            symbol = village_symbols().get(code)
+            self.images[code] = tk.PhotoImage(master=self, data=symbol["icon"] if symbol else self.data["icons"][code])
+        return self.images[code]
+
+    def page(self, stage):
+        self.stage = stage
+        self.question.configure(text=tr("ninja." + stage))
+        self.status.configure(text="")
+        self.back.configure(text=tr("ninja.later" if stage == "village" else "controls.back"))
+        self.next.configure(text=tr("boot.save" if stage == "review" else "controls.accept"))
+        if stage == "review":
+            self.filter_bar.pack_forget()
+            self.listing.pack_forget()
+            for child in self.review.winfo_children():
+                child.destroy()
+            for field, code in self.selected.items():
+                tk.Label(self.review, text="   " + self.data["villages" if field == "village" else "countries"][code],
+                         image=self.image(code), compound="left", bg=BG, fg=TEXT, anchor="w",
+                         font=("Segoe UI", 11, "bold"), padx=14, pady=10).pack(fill="x", pady=2)
+            self.review.pack(fill="x", before=self.status)
+            self.focus_set()
+        else:
+            self.review.pack_forget()
+            self.filter_bar.pack(fill="x", before=self.status)
+            self.listing.pack(fill="both", before=self.status, pady=(8, 0))
+            self.search.set("")
+            self.entry.focus_set()
+
+    def filter(self, *_):
+        choices = self.data["villages" if self.stage == "village" else "countries"]
+        codes = list(choices)
+        if self.stage == "country":
+            codes.sort(key=lambda code: search_key(choices[code]))
+        term = search_key(self.search.get().strip())
+        self.tree.delete(*self.tree.get_children())
+        for code in codes:
+            if term in search_key(choices[code]) or term == code.casefold():
+                self.tree.insert("", "end", iid=code, image=self.image(code), text="   " + choices[code])
+        rows = self.tree.get_children()
+        self.status.configure(text="" if rows else tr("ninja.empty"))
+        if rows:
+            current = self.selected[self.stage]
+            self.point(current if current in rows else rows[0])
+
+    def point(self, code):
+        self.tree.selection_set(code)
+        self.tree.focus(code)
+        self.tree.see(code)
+
+    def navigate(self, key):
+        if self.saving:
+            return
+        if key == "back":
+            if self.stage == "village":
+                self.close()
+            else:
+                self.page("country" if self.stage == "review" else "village")
+        elif self.stage == "review":
+            if key == "accept":
+                self.saving = True
+                self.status.configure(text=tr("ninja.saving"))
+                self.app._window_task(self, lambda: ninja_request(self.session, selection=self.selected), self.saved)
+        elif self.tree.selection():
+            code = self.tree.selection()[0]
+            if key == "accept":
+                self.selected[self.stage] = code
+                self.page("country" if self.stage == "village" else "review")
+            elif key in ("up", "down", "left", "right"):
+                rows = self.tree.get_children()
+                delta = {"up": -1, "down": 1, "left": -6, "right": 6}[key]
+                self.point(rows[(rows.index(code) + delta) % len(rows)])
+
+    def saved(self, result, error):
+        self.saving = False
+        if self.session != self.app.backend.session:
+            self.close()
+        elif not error and result and result.get("complete"):
+            self.app.ninja_badges = result.get("badges", [])
+            self.app._show_origin_banner()
+            if self.app.profile_view:
+                self.app.profile_view.show_badges()
+            self.close()
+        else:
+            self.status.configure(text=tr("ninja.error"))
+
+    def close(self):
+        self.grab_release()
+        self.destroy()
+        self.app._ninja = None
+        if self.previous and self.previous.winfo_exists():
+            self.previous.focus_set()
+        else:
+            self.app.focus_set()

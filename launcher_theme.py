@@ -391,10 +391,10 @@ class Switch(tk.Canvas):
         super().__init__(parent, width=self.TX + 4 + self._font.measure(text), height=30,
                          bg=bg or _parent_bg(parent), highlightthickness=0, bd=0, cursor="hand2")
         variable.trace_add("write", lambda *_: self._draw())
-        self.bind("<Button-1>", self._toggle)
+        self.bind("<Button-1>", lambda _: self.invoke())
         self._draw()
 
-    def _toggle(self, _e):
+    def invoke(self):
         self._var.set(not self._var.get())
         if self._cmd:
             self._cmd()

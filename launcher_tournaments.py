@@ -1,13 +1,13 @@
 """Desktop tournament registration and round-by-round bracket viewer."""
 from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 import webbrowser
 
 from i18n import tr
 from koth_client import (KOTH_STATES, TOURNAMENT_FORMATS, assigned_fixture, join_tournament, manage_casual_tournament, scheduled_tournaments,
                          site_url, tournament_bracket)
-from launcher_theme import MUTED, PANEL, TEXT, PillButton, RoundFrame, Segmented
+from launcher_theme import ACCENT, MUTED, PANEL, TEXT, PillButton, RoundFrame, Segmented
 
 
 def fixture_slot(row, slot):
@@ -53,8 +53,9 @@ class TournamentPanel(RoundFrame):
                                    'koth.players', 'koth.state'), row=1)
         self.listing.bind('<<TreeviewSelect>>', self.select)
         self.actions = tk.Frame(actions_parent, bg=PANEL)
-        Segmented(category_parent, [('casual', tr('nav.casual')), ('official', tr('koth.official'))],
-                  self.category, self.render_events).pack(fill='x', pady=(8, 0))
+        self.categories = Segmented(category_parent, [('casual', tr('nav.casual')), ('official', tr('koth.official'))],
+                  self.category, self.render_events)
+        self.categories.pack(fill='x', pady=(8, 0))
         PillButton(self.actions, text=tr('koth.refresh'), command=self.refresh).pack(fill='x', pady=(0, 6))
         self.join = PillButton(self.actions, text=tr('tourney.join'), command=self.enroll, state='disabled')
         self.join.pack(fill='x', pady=(0, 6))
@@ -72,6 +73,42 @@ class TournamentPanel(RoundFrame):
                  font=('Segoe UI', 11, 'bold')).grid(row=3, column=0, sticky='ew', pady=(4, 2))
         self.bracket = self.table(('#0', 'p1', 'score', 'p2', 'status'),
                                   ('bracket.round', 'bracket.p1', 'bracket.score', 'bracket.p2', 'koth.state'), row=4)
+
+        ttk.Style(self).configure('ActiveTournament.TFrame', background=ACCENT)
+        self.point(self.categories)
+
+    def point(self, target):
+        self.cursor = target
+        for item in (self.categories, *self.actions.winfo_children()):
+            item.configure(highlightthickness=2, highlightbackground=ACCENT if item == target else PANEL)
+        for tree in (self.listing, self.bracket):
+            tree.master.configure(style='ActiveTournament.TFrame' if tree == target else 'TFrame',
+                                  padding=2)
+        if target not in (self.listing, self.bracket):
+            self.app._reveal_match_button(target)
+
+    def navigate(self, key):
+        controls = [self.categories, self.listing, self.bracket, *self.actions.pack_slaves()]
+        if self.cursor not in controls:
+            self.point(self.categories)
+        index = controls.index(self.cursor)
+        if self.cursor == self.categories and key in ("left", "right"):
+            self.categories.select("casual" if key == "left" else "official")
+        elif self.cursor in (self.listing, self.bracket) and key in ("up", "down"):
+            tree = self.cursor
+            rows = tree.get_children()
+            if rows:
+                selected = tree.selection()
+                current = rows.index(selected[0]) if selected else -1
+                row = rows[(current + (1 if key == "down" else -1)) % len(rows)]
+                tree.selection_set(row)
+                tree.focus(row)
+                tree.see(row)
+        elif key == "accept" and self.cursor in self.actions.pack_slaves():
+            self.cursor.invoke()
+        elif key in ("left", "right", "up", "down", "accept"):
+            step = -1 if key in ("left", "up") else 1
+            self.point(controls[(index + step) % len(controls)])
 
     def sync_connect(self):
         event = self.selected()
@@ -113,6 +150,7 @@ class TournamentPanel(RoundFrame):
             tree.heading(key, text=tr(title))
             tree.column(key, width=150 if key == '#0' else 90, minwidth=35)
         scroll = ttk.Scrollbar(frame, command=tree.yview)
+        tree.scrollbar = scroll
         tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
         tree.pack(fill='both', expand=True)
@@ -205,6 +243,7 @@ class TournamentPanel(RoundFrame):
             return control
 
         name = field('koth.event', ttk.Entry, width=40)
+        name.insert(0, tr('nav.tournaments') + ' · ' + self.app.backend.account['nick'])
         formats = {tr('tourney.format_' + key): key for key in TOURNAMENT_FORMATS}
         format_box = field('tourney.format', ttk.Combobox, values=tuple(formats), state='readonly')
         format_box.current(0)
@@ -227,6 +266,9 @@ class TournamentPanel(RoundFrame):
         update_states()
         tk.Label(dialog, text=tr('tourney.casual_prizes'), bg=PANEL, fg=MUTED).pack(anchor='w', pady=(8, 0))
 
+        error = tk.Label(dialog, bg=PANEL, fg=ACCENT)
+        error.pack()
+
         def submit():
             title_value = name.get().strip()
             try:
@@ -234,15 +276,16 @@ class TournamentPanel(RoundFrame):
                 if not 1 <= len(title_value) <= 150 or not 2 <= slots <= 32:
                     raise ValueError
             except ValueError:
-                return messagebox.showerror(title, tr('tourney.casual_invalid'), parent=dialog)
+                return error.configure(text=tr('tourney.casual_invalid'))
             body = {'name': title_value, 'format': formats[format_box.get()],
                     'max_participants': slots, 'match_state': labels[state.get()]}
             dialog.destroy()
             self.manage_casual(body)
 
-        PillButton(dialog, text=title, command=submit).pack(fill='x', pady=(12, 0))
-        dialog.grab_set()
-        name.focus_set()
+        confirm = PillButton(dialog, text=title, command=submit)
+        confirm.pack(fill='x', pady=(12, 0))
+        self.app.control_form(dialog, [name, format_box, capacity, game, state, confirm])
+        name.selection_range(0, 'end')
 
     def start_casual(self):
         event = self.selected()
