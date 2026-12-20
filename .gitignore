@@ -28,6 +28,7 @@ patch_*.py
 /sstates/
 /snaps/
 symbols.json
+!/assets/aldeas/symbols.json
 
 # ---- User data and secrets ----
 session.json
