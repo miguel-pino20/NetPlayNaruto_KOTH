@@ -1,4 +1,4 @@
-"""PC client for Tourney's UN6 test queue. No game launch or scoring."""
+"""PC client for Tourney's UN6 test queue. FT2 trials without live rewards."""
 from datetime import datetime
 from math import ceil, cos, sin, pi
 from threading import Event, Thread
@@ -20,14 +20,14 @@ CANCEL_KEYS = {"keyboard": "F5", "xbox": "X", "playstation": "□", "switch": "Y
 
 
 def request(session, action, ticket=None, offer=None, extra=None):
-    body = dict(game="UN6", action=action, protocol=4)
+    body = dict(game="UN6", action=action, protocol=5)
     if action != "status":
         body["ticket"] = ticket
     if action == "join":
         body.update(rules=RULES)
     if extra:
         body.update(extra)
-    if action in ("accept", "reject", "report"):
+    if action in ("accept", "reject", "report", "play"):
         body["offer"] = offer
     try:
         result = api_call(DEFAULT_URL, "POST", PATH, body, timeout=5, follow_redirects=False,
@@ -45,7 +45,7 @@ def request(session, action, ticket=None, offer=None, extra=None):
     if result.get("simulation") is not True or result.get("game") != "UN6" or result.get("rules") != RULES:
         return "update"
     state = result["state"]
-    if state != "idle" and result.get("protocol") != 4:
+    if state != "idle" and result.get("protocol") != 5:
         return "update"
     if state not in ("idle", "searching", "reserved", "ready", "measuring", "checking") or not isinstance(result["counts"]["searching"], int):
         raise ValueError("queue response")
@@ -128,6 +128,7 @@ class RankedQueue:
         self.nonce = self.report = None
         self.expanded = self.route_failed = False
         self.local = ""
+        self.trial = None
         self.session = self.ticket = self.prompt = self.offer = None
         self.pending = self.busy = None
         self.count = self.last = self.online = None
@@ -206,11 +207,20 @@ class RankedQueue:
         self.send("join")
 
     def cancel(self):
+        if self.trial:
+            if not self.prompt:
+                self.prompt = QueuePrompt(self, "abandon", tr("menu.ranked"), tr("ft2.quit"),
+                    [(tr("controls.accept"), self.withdraw), (tr("controls.back"), self.dismiss)], 1)
+            return
+        self.withdraw()
+
+    def withdraw(self):
         if self.ticket and self.state != "cancelling":
             self.dismiss()
             self.cancel_until = monotonic()+26
             self.state = "cancelling"
             self.stop_probe.set()
+            self.stop_trial()
             self.send("cancel")
 
     def answer(self, accept):
@@ -243,7 +253,13 @@ class RankedQueue:
         self.dismiss()
         self.send("expand")
 
+    def stop_trial(self):
+        trial, self.trial = self.trial, None
+        if trial:
+            trial.close()
+
     def finish(self):
+        self.stop_trial()
         self.stop_probe.set()
         self.nonce = self.report = None
         self.dismiss()
@@ -263,6 +279,7 @@ class RankedQueue:
             self.due = 0
 
     def disconnect(self):
+        self.stop_trial()
         self.stop_probe.set()
         if self.session and self.ticket:
             def stop(session, ticket):
@@ -281,7 +298,7 @@ class RankedQueue:
     def pump(self):
         if self.busy or not self.session or monotonic() < self.due:
             return
-        action = self.pending or ("poll" if self.ticket else "status")
+        action = self.pending or ("play" if self.trial else "poll" if self.ticket else "status")
         if self.state == "cancelling" and monotonic() >= self.cancel_until:
             self.finish()
             self.notice(tr("queue.lost"))
@@ -292,6 +309,8 @@ class RankedQueue:
             extra = dict(methods=["netplay", "p2p"] + (["zerotier"] if self.local and self.local != "0.0.0.0" else []))
         elif action == "report":
             extra = self.report
+        elif action == "play":
+            extra = dict(progress=self.trial.payload())
         args = self.session, action, self.ticket, self.offer, extra
         generation = self.generation
         sent = monotonic()
@@ -308,6 +327,10 @@ class RankedQueue:
                 self.pump()
                 return
             if error or not data:
+                if self.trial and now - self.trial.last > 18:
+                    self.finish()
+                    self.notice(tr("ft2.network"))
+                    return
                 self.failed = True
                 self.due = now + (1 if self.ticket else 6)
                 if self.ticket and action in ("join", "cancel", "reject", "accept", "report", "expand"):
@@ -333,6 +356,30 @@ class RankedQueue:
 
         self.app._window_task(self.app, lambda: request(*args), done)
 
+    def series(self, series):
+        from launcher_ft2 import Trial
+        self.due = monotonic() + 1
+        self.state = series["status"]
+        if self.state not in ("preparing", "playing"):
+            detail = self.trial.detail if self.trial else ""
+            self.finish()
+            if series["status"] == "finished":
+                receipt = series["receipt"]
+                detail = tr("ft2.result", p1=series["score"][0], p2=series["score"][1],
+                            role=series["role"].upper(), pc=receipt["pc"], coins=receipt["coins"])
+            elif not detail:
+                detail = tr("ft2.review" if series["status"] == "review" else "ft2.void",
+                            reason=tr("ft2."+series["status"]))
+            self.notice(detail+"\n"+tr("ft2.cooldown"))
+            return
+        if not self.trial:
+            self.trial = Trial(self, series)
+            self.trial.start()
+        else:
+            self.trial.last = monotonic()
+            self.trial.series = series
+            self.trial.launch()
+
     def receive(self, data, sent):
         state = data["state"]
         if state == "idle":
@@ -353,10 +400,14 @@ class RankedQueue:
             self.offer = None
             self.state = state
             return
-        if self.prompt and (self.prompt.kind != "offer" or self.offer != data["offer"]):
+        if self.prompt and self.prompt.kind != "abandon" and (
+                self.prompt.kind != "offer" or self.offer != data["offer"]):
             self.dismiss()
         self.offer = data["offer"]
         self.deadline = sent + data["deadline"]
+        if state == "ready" and data.get("series"):
+            self.series(data["series"])
+            return
         if state == "ready":
             self.finish()
             self.notice(tr("queue.ready"))
@@ -426,6 +477,9 @@ class RankedQueue:
             self.spinner.create_polygon(points, fill=ACCENT)
         self.spinner.create_oval(10, 10, 18, 18, fill=BG, outline=ACCENT)
         label = tr("queue.retry" if self.failed else "queue."+self.state)
+        if self.trial:
+            info = self.trial.series
+            label += f" · {info['role'].upper()} · {info['score'][0]} – {info['score'][1]}"
         if self.state in ("waiting", "reserved"):
             label += f" {remaining} s"
         if self.state == "searching":

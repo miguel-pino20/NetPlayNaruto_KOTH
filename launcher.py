@@ -845,7 +845,9 @@ class Launcher(tk.Tk):
         child = next((w for w in (self._form, self._zt_settings, self.dialog, self.console_window)
                       if w and top == str(w) and hasattr(w, "navigate")), None)
         in_settings = child and str(self.tk.call("grab", "current", self)) in ("", str(child))
-        if self.backend.running or (not in_settings and (top != self._w or self._other_grab())):
+        # While the launcher itself has focus, FT2 can be stopped with the pad.
+        if ((self.backend.running and not self.ranked_queue.trial)
+                or (not in_settings and (top != self._w or self._other_grab()))):
             self._pad_input.reset()
         else:
             key = self._pad_input.step(self._menu_pad.poll(), time.monotonic())
@@ -4335,7 +4337,10 @@ class Launcher(tk.Tk):
                         self.koth_panel.display(self.koth_live_event)
                         self._set_status("READY", MUTED)
                         self._log(ev[2], "error")
-                        messagebox.showerror(tr("dlg.default_state"), ev[2])
+                        if self.ranked_queue.trial and cont == self.ranked_queue.trial.synced:
+                            self.ranked_queue.trial.fail(ev[2])
+                        else:
+                            messagebox.showerror(tr("dlg.default_state"), ev[2])
                 elif kind == "allow":
                     cont, self._after_allow = self._after_allow, None
                     self._set_buttons(False)

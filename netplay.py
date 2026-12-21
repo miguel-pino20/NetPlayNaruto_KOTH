@@ -1131,6 +1131,10 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
             print(f'No se pudo coordinar el cruce: {error}', flush=True)
             return 1
     tag = state_tag(args.state) if args.state else '00' * 8
+    trial = None
+    if os.environ.get('UN6_TRIAL_DIR'):
+        from un6_trial import Recorder
+        trial = Recorder(os.environ['UN6_TRIAL_DIR'], pine, tag, symbols_tag(args.symbols))
     apply_config(args, core, tag)
     server = None
     sym_server = None
@@ -1289,7 +1293,7 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
     initial_pine = pine
     flow = GameFlow(pine)
     import scoreboard
-    board = None if private or ipv6 else scoreboard.start_for_session(args, pine, is_host,
+    board = None if trial or private or ipv6 else scoreboard.start_for_session(args, pine, is_host,
                                          room=getattr(poller, 'room_id', '') if poller else '',
                                          online=server_mode, node=node)
     room_publisher = None
@@ -1400,6 +1404,9 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
             if fixture_deadline and not node.started and time.monotonic() >= fixture_deadline:
                 print(f'ZeroTier: conexión agotada. {fixture_udp_timeout(node)}', flush=True)
                 return 1
+            if trial:
+                trial.tick(node.started, desync, closed)
+                koth_scores = trial.score
             if board is not None:
                 board.tick()
             if fixture_results and fixture_results.confirmed_point is not None:

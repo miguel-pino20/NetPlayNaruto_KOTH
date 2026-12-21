@@ -4,7 +4,7 @@ Documento de diseño para una implementación futura en Tourney, PC y Android. �
 
 ## Seguimiento por sesiones
 
-**Próxima sesión — 3.1 · Validación entre redes.** Implementado en local. Verificar NAT restrictiva, relay y ZeroTier en dos equipos antes de cerrar la comprobación 3.
+**Próxima sesión — 3.2 · Validación con dos PC.** Ejecutar una serie completa con dos PCSX2 y la migración 0056. Siguen pendientes las pruebas de ZeroTier y Netplay de la 3.1.1.
 
 Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucciones. Al terminar, marcar con `[x]` cada tarea verificada, actualizar la próxima sesión y registrar fecha, archivos o revisión, pruebas, limitaciones y siguiente paso. Si falta una prueba, dejar la casilla abierta e indicar «Implementado, pendiente de prueba» con el caso exacto. Marcar una sesión **Hecha** cuando se cumplan sus criterios. Conservar el progreso parcial sin repetir pasos ya comprobados.
 
@@ -30,8 +30,12 @@ Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucc
 ### Etapa 3 · Conexión y resultados
 
 - [ ] **3.1 · Selección de ruta. Implementado, pendiente de prueba entre redes.** Completar la comprobación 3 para Netplay, P2P y ZeroTier con mediciones reales por pareja. Probar ampliación voluntaria, límites mutuos y recuperación ante fallo.
-- [ ] **3.1.1 · Sin acceso al relay original.** Implementado y probado en local con protocolo 4. Pendiente comprobar el servidor original y dos redes.
-- [ ] **3.2 · Series FT2.** Integrar inicio, cierre y validación de resultados. Completar la comprobación 5 con cuentas de prueba y acreditar una sola actualización por serie.
+- [ ] **3.1.1 · Sin acceso al relay original.** Protocolo 4 desplegado en Tourney. Pendiente comprobar la oferta estimada con dos clientes sin ruta directa.
+  - [x] Oferta P2P, aceptación mutua y segunda medición con dos jugadores.
+- [ ] **3.2 · Series FT2. Implementado, pendiente de prueba con dos PCSX2.** Completar la comprobación 5 con cuentas de prueba.
+  - [x] Validación bilateral de los cuatro marcadores, duplicados y concurrencia en SQLite y PostgreSQL.
+  - [x] Dos launchers de prueba con teclado y mando virtual, procesos de juego simulados y servidor local.
+  - [ ] Confirmar dos partidas reales consecutivas, desempate, cierre de emulador y caída de red en dos equipos.
 - [ ] **3.3 · Temporadas y recompensas.** Completar la comprobación 6 con simulación del cierre, duplicados y sanciones. Confirmar las reglas pendientes antes de activar premios reales.
 - [ ] **3.4 · Validación PC y Temporada 0.** Verificar PC ↔ PC en redes distintas y registrar incidencias. Separar la prueba inicial de la evaluación posterior de métricas de la comprobación 8.
 - [ ] **3.5 · Android y juego cruzado.** Coordinar con el plan móvil y completar la comprobación 7 para PC ↔ Android y Android ↔ Android. Registrar cada combinación por separado y habilitar únicamente las verificadas.
@@ -49,6 +53,7 @@ Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucc
 | 2026-12-20 | 2.1.1 | Tourney, AGENTS.md, home/un6_queue.py, launcher_social.py, views.py y pruebas. PostgreSQL 16 aislado y SQLite, con Python 3.8.10 y Django 4.2.30 y con Python 3.14.10 y Django 5.2.18. | 2.2. Sin despliegue ni cambios de settings.py. |
 | 2026-12-20 | 2.2 | [Ficha](../previews/camino-ninja-2.2.png), [búsqueda](../previews/busqueda-2.2.png), [oferta](../previews/oferta-2.2.png) y [aceptación](../previews/aceptacion-2.2.png). 310 pruebas del launcher aprobadas. En Tourney pasaron 268 en cada entorno Django 4.2 y 5.2 con SQLite, con una omitida por requerir PostgreSQL. | 3.1. Sin despliegue ni distribuciones. Pendientes Windows nativo y mando físico. |
 | 2026-12-20 | 3.1 | Implementado en local. [Oferta medida](../previews/oferta-3.1.png) y [ampliación](../previews/ampliar-3.1.png). Pasaron 314 pruebas del launcher. En cada versión de Django pasaron 274 pruebas de home con SQLite y se omitió una exclusiva de PostgreSQL. Pasaron las 16 de cola en PostgreSQL 16 aislado. | Pendiente la comprobación entre redes. Sin despliegue ni distribuciones. |
+| 2026-12-21 | 3.2 | [Serie](../previews/serie-ft2-3.2.png) y [resultado](../previews/resultado-ft2-3.2.png) con datos de prueba. 318 pruebas de PC. En cada entorno de Django, 282 de home aprobadas en SQLite y una omitida, 24 de cola aprobadas en PostgreSQL 16. | Migración 0056 y actualización conjunta pendientes. Sin premios reales. |
 
 **Verificación 2.1.1.** Según el administrador, producción usa PostgreSQL configurado en DJBase/settings.py del servidor. Desarrollo conserva SQLite. En cada entorno pasaron check, makemigrations --check --dry-run y migrate --plan. PostgreSQL completó 268 pruebas de home y 9 comprobaciones adicionales con cliente API y Discord simulado. SQLite completó 267 pruebas y omitió la carrera exclusiva de PostgreSQL. Se probaron entrada simultánea, aceptación doble, rechazo frente a sondeo, cancelación y reto casual frente a entrada en cola. Se corrigió la comparación del identificador JSON del historial y el doble cierre de respuestas en dos pruebas. No se requiere migración adicional a 0054.
 
@@ -57,11 +62,23 @@ En PostgreSQL se bloquean los perfiles por orden de clave y se serializan las tr
 
 **Pruebas 2.1.** Python 3.8.10 con Django 4.2.30 y Python 3.14.10 con Django 5.2.18. En home/test_un6_queue.py se comprueban UN5, reglas, métodos, actividad, bloqueos, retos, tiempos, desconexiones, reintentos y reservas. Cuatro solicitudes concurrentes de una cuenta obtuvieron un éxito y tres conflictos. Seis cuentas formaron tres reservas, con cero buscando. La primera prueba con SQLite compartido en memoria detectó contención. Se reintenta la transacción completa con espera acotada. Se repitió la carrera por la API contra SQLite en archivo, con verificación de Discord simulada. Para activar el servicio en Tourney aplicar las migraciones pendientes hasta 0054 y reiniciar.
 
-### Sesión 3.1.1 · Protocolo 4 vigente
+### Sesión 3.2 · FT2 de prueba, protocolo 5
+
+Tourney crea UN6TrialSeries con el UUID de la oferta revalidada. Los clientes reciben roles P1 y P2 estables y conservan una sesión para toda la serie. La opción de apertura automática de PCSX2 se respeta. En modo manual, abrir UN6 antes de aceptar. P2P reutiliza la coordinación privada de retos por UDP 47601. ZeroTier utiliza la dirección virtual de P1 y Netplay usa una sala del servidor original que podría ser visible en su listado. No se cambia de ruta tras comenzar.
+
+Se verifican CRC 688C83D6, estado y símbolos. El detector de vida registra los combates sin llamar al marcador casual. Usar la revancha o volver a elegir personaje dentro de la misma sesión. Los empates no dan puntos. El marcador del launcher muestra solo combates coincidentes. Para cancelar, enfocar el launcher, usar F5 o el botón indicado y confirmar. Solo se cierra automáticamente un emulador iniciado por el launcher.
+
+Los clientes envían una secuencia acumulativa. Gana quien llegue primero a dos. Si los informes difieren se envía a revisión. La preparación admite tres minutos y el máximo de serie es 45 minutos desde la reserva. Una diferencia de longitud sin resolver durante 30 segundos o pérdida de presencia durante 20 segundos puede anular la serie. No se deduce abandono intencional. Se conserva un único comprobante de prueba, sin pagos ni escrituras en la clasificación real. Los informes del cliente no acreditan por sí solos la integridad de la partida.
+
+El archivo UN6-FT2.md de Tourney contiene los pasos de actualización. En local se comprobaron los archivos oficiales y el análisis de argumentos para los seis casos de método y rol. No se verificó una partida de extremo a extremo con dos emuladores, Windows o mando físico.
+
+### Sesión 3.1.1 · Protocolo 4 anterior
 
 Tourney coordina sin reenviar paquetes. Las rutas directas viables tienen prioridad. El cliente consulta por UDP la dirección observada en el servidor original mediante mensajes W, sin abrir salas. Solo si faltan rutas directas viables se ofrece la suma de ambas medianas como estimación del RTT. También se suman las variaciones, pérdidas y amplitudes para filtrar de forma conservadora. Se repite al aceptar. Esta estimación no comprueba la capacidad de reenviar tráfico de juego.
 
-[Oferta con servidor local de prueba](../previews/oferta-3.1.1.png). Dos clientes Linux, teclado y mando virtual, 314 pruebas del launcher. Con Django 4.2 y 5.2 pasaron 276 pruebas en SQLite por entorno y se omitió una exclusiva de PostgreSQL. Pasaron las 18 de cola con PostgreSQL 16 en cada entorno. La guía UN6-SONDAS.md de Tourney sustituye la instalación anterior. Pendientes el despliegue y la validación externa.
+[Oferta con servidor local de prueba](../previews/oferta-3.1.1.png). Dos clientes Linux, teclado y mando virtual, 314 pruebas del launcher. Con Django 4.2 y 5.2 pasaron 276 pruebas en SQLite por entorno y se omitió una exclusiva de PostgreSQL. Pasaron las 18 de cola con PostgreSQL 16 en cada entorno. La guía UN6-SONDAS.md de Tourney sustituye la instalación anterior. Tourney desplegado con el coordinador UDP activo.
+
+Las capturas de la prueba con dos jugadores muestran una oferta P2P de 45 ms de RTT, 2 ms de variación, 0 % de pérdida y 2 fotogramas de retardo estimado. Ambos aceptaron y la revalidación terminó correctamente. El aviso de hasta 20 s corresponde al vencimiento de la reserva de prueba. No se inició una serie ni se registraron resultados.
 
 ### Sesión 3.1 · Medición de rutas (histórico del protocolo 3)
 
@@ -114,7 +131,7 @@ La API social devuelve un6_badge en settings y profile incluso con estadísticas
 - El máximo se fija al completar el posicionamiento. Al superar por primera vez el mayor rango histórico de la temporada se protege la primera derrota posterior, limitando los PC al piso del rango. Se consume aunque no hubiera descenso. El MMR siempre recibe el ajuste completo. No se renueva por recuperar el mismo rango. Dios Shinobi I queda abierto desde 2900 PC.
 - **Monedas de tienda por serie FT2 competitiva válida de UN6**. Seis en total al ganador y tres al otro participante, también durante el posicionamiento. No se acumulan seis más tres. El saldo se comparte con la tienda. Se mantiene casual con dos para el ganador y uno para el otro jugador por pelea elegible. Los importes de fin de temporada y rachas siguen pendientes.
 - La función interna `score_series` recibe un UUID de serie, juego UN6, dos claves de DiscordProfile distintas y marcador final confirmado. Guarda el recibo, los cambios y los dos pagos en una transacción. Un reenvío idéntico devuelve el recibo, un resultado contradictorio se rechaza. Si falla el pago, se revierte la operación. No hay endpoint para que el cliente envíe puntos.
-- **Pendiente en 3.2**. El flujo actual `scoreboard.py → home/score_reports.py` registra peleas casuales, y existen flujos separados de torneo y Monte. El futuro árbitro de FT2 deberá identificar la modalidad desde el servidor, comprobar ambos reportes y el juego UN6 (CRC actual 688C83D6), impedir que cada ronda competitiva pague también como casual y llamar al servicio una vez por serie. No enviar anulaciones, abandonos sin resolver ni reportes individuales a puntuación. Probar concurrencia con la base de producción y definir las recompensas por abandono antes de activarlas.
+- **3.2 en pruebas**. El árbitro FT2 simula un único resultado sin alterar el saldo ni el rango. Queda pendiente activar la liquidación real tras validar la integridad, las partidas entre redes y las reglas de abandono.
 
 
 ## 1. Alcance y decisiones
