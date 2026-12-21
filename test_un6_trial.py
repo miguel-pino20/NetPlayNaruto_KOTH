@@ -43,13 +43,13 @@ class TrialTests(unittest.TestCase):
             trial.record('p2')
             self.assertFalse(trial.path.exists())
             detector = trial.detector
-            detector._status = Mock(side_effect=[15, 17, 19, 20]*4)
-            detector._hp = Mock(side_effect=[(1.,0.),(0.,1.),(1.,0.),(0.,1.)])
-            for _ in range(16):
+            detector._status = Mock(side_effect=[15, 17, 19, 20]*6)
+            detector._hp = Mock(side_effect=[(1.,0.),(0.,1.),(1.,0.),(0.,1.),(1.,0.),(0.,1.)])
+            for _ in range(24):
                 detector.next_poll = 0
                 trial.tick(True, None, False)
-            self.assertEqual(json.loads(trial.path.read_text())['rounds'], ['p1','p2','p1'])
-            self.assertEqual(trial.score, (2,1))
+            self.assertEqual(json.loads(trial.path.read_text())['rounds'], ['p1','p2','p1','p2','p1'])
+            self.assertEqual(trial.score, (3,2))
             trial.tick(True, 42, False)
             self.assertEqual(json.loads(trial.path.read_text())['failure'], 'desync')
             casual.assert_not_called()

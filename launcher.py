@@ -845,7 +845,7 @@ class Launcher(tk.Tk):
         child = next((w for w in (self._form, self._zt_settings, self.dialog, self.console_window)
                       if w and top == str(w) and hasattr(w, "navigate")), None)
         in_settings = child and str(self.tk.call("grab", "current", self)) in ("", str(child))
-        # While the launcher itself has focus, FT2 can be stopped with the pad.
+        # While the launcher itself has focus, FT3 can be stopped with the pad.
         if ((self.backend.running and not self.ranked_queue.trial)
                 or (not in_settings and (top != self._w or self._other_grab()))):
             self._pad_input.reset()
@@ -1892,6 +1892,10 @@ class Launcher(tk.Tk):
         frames = []
         try:
             with Image.open(path) as source:
+                shade = Image.new("RGBA", (410, 60), BG)
+                mask = Image.new("L", (410, 1))
+                mask.putdata([max(0, min(170, (260 - x) * 2)) for x in range(410)])
+                mask = mask.resize(shade.size)
                 for frame in ImageSequence.Iterator(source):
                     artwork = frame.convert("RGBA")
                     red, green, blue, alpha = artwork.split()
@@ -1905,6 +1909,9 @@ class Launcher(tk.Tk):
                         lambda value: 0 if value == 128 else 255
                     )))
                     artwork = artwork.resize((410, 60), getattr(Image, "Resampling", Image).LANCZOS)
+                    alpha = artwork.getchannel("A")
+                    artwork = Image.composite(shade, artwork, mask)
+                    artwork.putalpha(alpha)
                     frames.append((ImageTk.PhotoImage(artwork, master=parent),
                                    max(20, frame.info.get("duration", 100))))
         except (OSError, ValueError):
@@ -1964,6 +1971,8 @@ class Launcher(tk.Tk):
             nonlocal frames
             stop()
             frames = sequence
+            canvas.has_artwork = bool(frames)
+            self._layout_origin_banner(canvas.winfo_width())
             canvas.itemconfigure("default_banner", state="hidden" if frames else "normal")
             if frames:
                 animate(0)
@@ -1997,23 +2006,35 @@ class Launcher(tk.Tk):
                 image = tk.PhotoImage(master=canvas, data=item.get("band", item["icon"]))
                 canvas.badge_images.append(image)
             canvas.itemconfigure(tag, image=image)
+        canvas.small_badges = [image.subsample(2) for image in canvas.badge_images]
         self._layout_origin_banner(canvas.winfo_width())
 
     def _layout_origin_banner(self, width):
         canvas = self.account_banner
-        right = width - 15
-        for tag, image in zip(("village_band", "country_flag"), getattr(canvas, "badge_images", ())):
-            canvas.coords(tag, right, 32 if tag == "village_band" else 30)
-            right -= image.width() + 9
+        custom = getattr(canvas, "has_artwork", False)
+        images = getattr(canvas, "small_badges" if custom else "badge_images", ())
+        # Leave the right side of illustrated banners clear for the character.
+        edge = min(width - 15, 245) if custom else width - 15
+        gap = 6 if custom else 9
+        reserved = sum(image.width() + gap for image in images)
         for tag in ("account_name", "account_sub"):
             text = getattr(canvas, tag, "")
             font = tkfont.Font(font=canvas.itemcget(tag, "font"))
-            limit = max(20, right - 60)
+            limit = max(20, edge - 60 - (0 if custom and tag == "account_name" else reserved))
             if font.measure(text) > limit:
                 while text and font.measure(text + "…") > limit:
                     text = text[:-1]
                 text += "…"
             canvas.itemconfigure(tag, text=text)
+
+        right = edge
+        if custom:
+            subtitle = canvas.bbox("account_sub")
+            right = (subtitle[2] if subtitle else 60) + reserved
+        for tag, image in zip(("village_band", "country_flag"), images):
+            canvas.itemconfigure(tag, image=image)
+            canvas.coords(tag, right, 41 if custom else (32 if tag == "village_band" else 30))
+            right -= image.width() + gap
 
     def _account_text(self, name=None, subtitle=None):
         if self.account_banner is not None:

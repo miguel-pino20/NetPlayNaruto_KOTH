@@ -1,4 +1,4 @@
-"""PC client for Tourney's UN6 test queue. FT2 trials without live rewards."""
+"""PC client for Tourney's UN6 test queue. FT3 trials without live rewards."""
 from datetime import datetime
 from math import ceil, cos, sin, pi
 from threading import Event, Thread
@@ -20,7 +20,7 @@ CANCEL_KEYS = {"keyboard": "F5", "xbox": "X", "playstation": "□", "switch": "Y
 
 
 def request(session, action, ticket=None, offer=None, extra=None):
-    body = dict(game="UN6", action=action, protocol=5)
+    body = dict(game="UN6", action=action, protocol=6)
     if action != "status":
         body["ticket"] = ticket
     if action == "join":
@@ -45,7 +45,7 @@ def request(session, action, ticket=None, offer=None, extra=None):
     if result.get("simulation") is not True or result.get("game") != "UN6" or result.get("rules") != RULES:
         return "update"
     state = result["state"]
-    if state != "idle" and result.get("protocol") != 5:
+    if state != "idle" and result.get("protocol") != 6:
         return "update"
     if state not in ("idle", "searching", "reserved", "ready", "measuring", "checking") or not isinstance(result["counts"]["searching"], int):
         raise ValueError("queue response")

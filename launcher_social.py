@@ -254,14 +254,16 @@ class PlayerPanel(tk.Frame):
     def draw_origins(self):
         self.listing.delete("origin")
         for index, row in enumerate(self.players.values()):
-            right = 295
-            for kind, size in (("village", (70, 32)), ("country", (28, 21))):
+            custom = bool(row.get("banner"))
+            right = 205 if custom else 295
+            for kind, size in (("village", (40, 18) if custom else (70, 32)),
+                               ("country", (18, 14) if custom else (28, 21))):
                 code = row.get(kind)
                 if kind == "country" and not code and row.get("flag_icon"):
                     code = row["flag_icon"]
                 if not code:
                     continue
-                key = (kind, code)
+                key = (kind, code, size)
                 if key not in self.origin_images:
                     data = village_symbols().get(code, {}).get("band") if kind == "village" else None
                     if kind == "country" and not row.get("country"):
@@ -277,7 +279,7 @@ class PlayerPanel(tk.Frame):
                     except (OSError, ValueError):
                         continue
                 icon = self.origin_images[key]
-                self.listing.create_image(right, index*self.row_height+25, anchor="e",
+                self.listing.create_image(right, index*self.row_height+(34 if custom else 25), anchor="e",
                                           image=icon, tags="origin")
                 right -= icon.width() + 5
 
@@ -319,6 +321,8 @@ class PlayerPanel(tk.Frame):
                 except (OSError, KeyError, TypeError, IndexError):
                     pass
             limit = 236 - (75 if row.get("village") else 0) - (33 if row.get("country") or row.get("flag_icon") else 0)
+            if banner:
+                limit = 153
             if self.name_font.measure(name) > limit:
                 name = name[:32]
                 while name and self.name_font.measure(name + "…") > limit:

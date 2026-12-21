@@ -1,4 +1,4 @@
-"""FT2 trials use the regular PCSX2 lifecycle and one connection per series."""
+"""FT3 trials use the regular PCSX2 lifecycle and one connection per series."""
 import json
 import tempfile
 from pathlib import Path
