@@ -18,6 +18,9 @@ if [[ -n "${WAYLAND_DISPLAY:-}" && "$WAYLAND_DISPLAY" != /* ]]; then
 fi
 
 if [[ "${1:-}" == "--netplay-disc" ]]; then
+    if [[ -n "${NETPLAY_INSTANCE_FD:-}" ]]; then
+        options+=("--instance-id-fd=$NETPLAY_INSTANCE_FD")
+    fi
     options+=("--filesystem=$2:ro")
     set -- -batch -fastboot -- "$2"
 fi

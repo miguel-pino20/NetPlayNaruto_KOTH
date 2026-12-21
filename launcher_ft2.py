@@ -46,6 +46,8 @@ class Trial:
         self.files = tempfile.TemporaryDirectory(prefix='un6-ft2-')
         self.folder = Path(self.files.name)
         self.sent_score = None
+        self.plan = None
+        self.confirmed = False
         self.failure = self.process = self.emulator = None
         self.prepared = False
         self.last = monotonic()
@@ -90,6 +92,24 @@ class Trial:
 
     def launch(self):
         series = self.series
+        from un6_selection import validate_plan
+        try:
+            plan = validate_plan(series.get('plan'))
+            score = series.get('score')
+            if (not isinstance(score, list) or len(score) != 2
+                    or any(type(n) is not int or not 0 <= n <= 2 for n in score)
+                    or series.get('fight') != plan[sum(score)]):
+                return self.fail(tr('ft2.mismatch'))
+            if self.plan is None:
+                self.plan = plan
+                (self.folder / 'plan.json').write_text(json.dumps(plan), encoding='ascii')
+            if self.plan != plan:
+                return self.fail(tr('ft2.mismatch'))
+            if series.get('confirmed') is True and not self.confirmed:
+                (self.folder / 'confirmed').touch()
+                self.confirmed = True
+        except (OSError, ValueError):
+            return self.fail(tr('ft2.mismatch'))
         score = series.get('score')
         if score is not None and score != self.sent_score:
             tmp = self.folder / 'score.tmp'

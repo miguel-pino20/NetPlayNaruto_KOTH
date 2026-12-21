@@ -41,6 +41,8 @@ import hashlib
 import json
 import os
 import shutil
+import signal
+import tempfile
 import queue
 import re
 import subprocess
@@ -182,19 +184,43 @@ class EmulatorSession:
 
     @staticmethod
     def _close(process):
-        if process.poll() is not None:
-            return
-        try:
-            process.terminate()
-        except ProcessLookupError:
-            return
+        group = getattr(process, "_netplay_group", False) is True
+        instance = getattr(process, "_netplay_instance", None)
+
+        def stop(force=False):
+            try:
+                if group:
+                    os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+                elif process.poll() is None:
+                    process.kill() if force else process.terminate()
+            except ProcessLookupError:
+                pass
 
         def reap():
+            if instance is not None:
+                with instance:
+                    try:
+                        token = os.pread(instance.fileno(), 64, 0).strip()
+                        if token.isdigit() and process.poll() is None:
+                            subprocess.run(["flatpak", "kill", token.decode("ascii")],
+                                           timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+            stop()
             try:
                 process.wait(timeout=6)
             except subprocess.TimeoutExpired:
-                process.kill()
+                stop(True)
                 process.wait()
+            else:
+                if group:
+                    # A wrapper may exit before its child has finished shutting down.
+                    try:
+                        os.killpg(process.pid, 0)
+                    except ProcessLookupError:
+                        return
+                    time.sleep(6)
+                    stop(True)
         threading.Thread(target=reap, daemon=True).start()
 
 
@@ -212,8 +238,23 @@ def ensure_pcsx2(cfg, game, cancelled, timeout=60, *, session=None):
             for name in ("LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH",
                          "QT_QPA_PLATFORM_PLUGIN_PATH", "APPIMAGE", "APPDIR", "ARGV0"):
                 env.pop(name, None)
-        process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        group = session is not None and sys.platform.startswith("linux")
+        instance = None
+        options = {}
+        if group and command[:2] == ["bash", str(HERE / "2 - PCSX2 Flatpak.sh")]:
+            instance = tempfile.TemporaryFile()
+            env["NETPLAY_INSTANCE_FD"] = str(instance.fileno())
+            options["pass_fds"] = (instance.fileno(),)
+        try:
+            process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       start_new_session=group, **options)
+        except OSError:
+            if instance is not None:
+                instance.close()
+            raise
+        process._netplay_group = group
+        process._netplay_instance = instance
         if session is not None:
             session.attach(process)
     elif state[0] == 2:

@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from discord_auth import AccountError
 from launcher_ranked import RankedPanel, read_rating
@@ -93,3 +93,67 @@ class StandingsTests(unittest.TestCase):
         board.panel.session = "changed"
         done("rank.expired", None)
         self.assertEqual(board.error, "rank.update")
+
+
+class RosterTests(unittest.TestCase):
+    @patch("launcher_ranked.api_call")
+    def test_only_authorized_base_characters(self, api):
+        from launcher_ranked import read_roster
+        normal = dict(id=36, code="tyy", name="Tayuya")
+        api.return_value = dict(lineup=[], characters=[normal, dict(id=54, code="tyv", name="Tayuya")])
+        self.assertEqual(read_roster("demo"), ([normal], None, []))
+        api.assert_called_once_with(
+            ANY, "GET", "/api/netplay/ranked/un6/characters/",
+            extra_headers={"X-Netplay-Session": "demo"}, follow_redirects=False)
+
+    @patch("launcher_ranked.api_call")
+    def test_no_offline_fallback(self, api):
+        from launcher_ranked import read_roster
+        api.return_value = dict(characters=[], lineup=[])
+        self.assertEqual(read_roster("demo"), ([], "roster.empty", []))
+        api.return_value = dict(characters=[dict(id=36, code="tyv", name="Tayuya")])
+        self.assertEqual(read_roster("demo"), ([], "roster.error", []))
+
+    def test_grid_boundaries_and_last_page(self):
+        from launcher_ranked import roster_move
+        self.assertEqual(roster_move(2, 28, 6, 18, "down"), 8)
+        self.assertEqual(roster_move(20, 28, 6, 18, "up"), 14)
+        self.assertEqual(roster_move(5, 28, 6, 18, "right"), 5)
+        self.assertEqual(roster_move(6, 28, 6, 18, "left"), 6)
+        self.assertEqual(roster_move(17, 28, 6, 18, "next"), 27)
+        self.assertEqual(roster_move(0, 28, 6, 18, "previous"), 18)
+
+    def test_refresh_drops_banned_choice_and_ignores_old_session(self):
+        from launcher_ranked import CharacterPicker
+        picker = Mock(busy=False, rows=[], index=0, saved=[None]*5, picks=[16, 41, 16, 41, 41])
+        panel = picker.panel
+        panel.board = picker
+        panel.session = panel.app.backend.session = "demo"
+        CharacterPicker.load(picker)
+        done = panel.app._window_task.call_args.args[2]
+        panel.app.backend.session = "other"
+        done(([], "roster.empty", []), None)
+        self.assertTrue(picker.busy)
+        panel.app.backend.session = "demo"
+        done(([dict(id=41)], None, []), None)
+        self.assertEqual(picker.picks, [None, 41, None, 41, 41])
+        self.assertEqual(picker.slot, 0)
+
+    @patch("launcher_ranked.api_call")
+    def test_save_order_and_conflict(self, api):
+        from launcher_ranked import save_lineup
+        picks = [16, 6, 16, 18, 1]
+        api.return_value = {"lineup": picks}
+        self.assertEqual(save_lineup("token", picks), "lineup.saved")
+        api.assert_called_once_with(ANY, "POST", "/api/netplay/ranked/un6/characters/",
+                                    body={"lineup": picks}, extra_headers={"X-Netplay-Session": "token"},
+                                    follow_redirects=False)
+        api.side_effect = AccountError("changed", 409)
+        self.assertEqual(save_lineup("token", picks), "lineup.changed")
+
+    def test_no_partial_save(self):
+        from launcher_ranked import CharacterPicker
+        picker = Mock(picks=[16, 16, 16, None, 41])
+        CharacterPicker.save(picker)
+        self.assertEqual(picker.slot, 3)
+        picker.panel.app._window_task.assert_not_called()

@@ -163,7 +163,9 @@
   },
   "58": {
    "code": "skw",
-   "name": "Sakura Haruno"
+   "name": "Sakura Haruno",
+   "columna": 0,
+   "fila": 1
   },
   "59": {
    "code": "gaw",
@@ -191,15 +193,21 @@
   },
   "65": {
    "code": "new",
-   "name": "Neji Hyuga"
+   "name": "Neji Hyuga",
+   "columna":3,
+   "fila":0
   },
   "66": {
    "code": "tew",
-   "name": "Tenten"
+   "name": "Tenten",
+   "columna":3,
+   "fila":0
   },
   "67": {
    "code": "row",
-   "name": "Rock Lee"
+   "name": "Rock Lee",
+   "columna":2,
+   "fila":1
   },
   "68": {
    "code": "siw",
@@ -207,11 +215,15 @@
   },
   "69": {
    "code": "guw",
-   "name": "Might Guy"
+   "name": "Might Guy",
+   "columna":3,
+   "fila":1
   },
   "70": {
    "code": "kkw",
-   "name": "Kakashi Hatake"
+   "name": "Kakashi Hatake",
+   "columna":1,
+   "fila":1
   },
   "71": {
    "code": "itw",
@@ -291,7 +303,9 @@
   },
   "92": {
    "code": "sai",
-   "name": "Sai"
+   "name": "Sai",
+   "columna":1,
+   "fila":0
   },
   "93": {
    "code": "ssw",

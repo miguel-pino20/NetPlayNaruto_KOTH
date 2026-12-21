@@ -134,3 +134,52 @@ class EmulatorSessionTests(unittest.TestCase):
         self.assertIsNone(self.session.process)
         self.app._watch_emulator(self.session)
         self.app.backend.request_stop.assert_not_called()
+
+    @unittest.skipUnless(core.sys.platform.startswith("linux"), "Linux process groups")
+    def test_linux_wrapper_child_exits_with_session(self):
+        import sys
+        import time
+        with TemporaryDirectory() as folder:
+            marker = Path(folder) / "stopped"
+            child = ("import signal,time,pathlib,sys; "
+                     "signal.signal(signal.SIGTERM,lambda *_:sys.exit(pathlib.Path(sys.argv[1]).touch())); "
+                     "time.sleep(20)")
+            command = ["bash", "-c", '"$@" & wait', "wrapper", sys.executable, "-c", child, str(marker)]
+            with patch.object(core, "pcsx2_command", return_value=command), patch.object(
+                    core, "_pine_game", side_effect=[None, (0, core.UN6_CRC)]):
+                core.ensure_pcsx2({}, "un6", self.session.cancelled, session=self.session)
+            self.session.close()
+            for _ in range(60):
+                if marker.exists():
+                    break
+                time.sleep(.03)
+            self.assertTrue(marker.exists())
+
+    @unittest.skipUnless(core.sys.platform.startswith("linux"), "Flatpak instance descriptor")
+    def test_close_targets_flatpak_instance(self):
+        import os
+        with TemporaryDirectory() as folder:
+            tool = Path(folder) / "flatpak"
+            marker = Path(folder) / "called"
+            tool.write_text("""#!/bin/bash
+if [[ $1 == kill ]]; then
+    echo "$2" > "$MARKER"
+    exit
+fi
+for arg in "$@"; do
+    if [[ $arg == --instance-id-fd=* ]]; then
+        echo 123456 >&"${arg#*=}"
+    fi
+done
+exec sleep 20
+""")
+            tool.chmod(0o700)
+            cmd = ["bash", str(core.HERE / "2 - PCSX2 Flatpak.sh"), "--netplay-disc", "dummy"]
+            with patch.dict(os.environ, PATH=folder + ":/usr/bin", MARKER=str(marker),
+                            XDG_RUNTIME_DIR=folder), patch.object(core, "pcsx2_command", return_value=cmd), \
+                    patch.object(core, "_pine_game", side_effect=[None, (0, core.UN6_CRC)]):
+                core.ensure_pcsx2({}, "un6", self.session.cancelled, session=self.session)
+                proc = self.session.process
+                self.session.close()
+                proc.wait(timeout=4)
+                self.assertEqual(marker.read_text().strip(), "123456")

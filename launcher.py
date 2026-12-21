@@ -1294,7 +1294,7 @@ class Launcher(tk.Tk):
             self._close_profile()
             return
         if isinstance(self.extra_view, RankedPanel) and self.extra_view.board:
-            self.extra_view.close_board()
+            self.extra_view.back()
             return
         if self.extra_view:
             self.extra_view.destroy()

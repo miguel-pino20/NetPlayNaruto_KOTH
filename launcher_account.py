@@ -379,11 +379,13 @@ class FightHistory(tk.Frame):
         try:
             from PIL import Image
             opener = build_opener(NoRedirect(), HTTPSHandler(context=ssl_context()))
-            with opener.open(DEFAULT_URL + path, timeout=4) as response:
-                data = response.read(512 * 1024 + 1)
-            if len(data) <= 512 * 1024:
+            # Tourney also serves full-size portraits (Iruka is 993 × 1584).
+            limit = 2 * 1024 * 1024
+            with opener.open(DEFAULT_URL + path, timeout=12) as response:
+                data = response.read(limit + 1)
+            if len(data) <= limit:
                 with Image.open(io.BytesIO(data)) as source:
-                    if source.format == "PNG" and max(source.size) <= 1024:
+                    if source.format == "PNG" and max(source.size) <= 2048:
                         image = source.convert("RGBA")
                         image.thumbnail((size, size), Image.Resampling.LANCZOS)
                         return image

@@ -86,3 +86,22 @@ class TrialTests(unittest.TestCase):
         with patch('netlink.via_zerotier', return_value=False), self.assertRaises(ValueError):
             launcher_ft2.command(self.cfg, dict(method='zerotier',role='p2',endpoint='10.0.0.8'),
                                  self.offer, self.directory)
+
+
+class SelectionGateTests(unittest.TestCase):
+    def test_release_only_after_agreement(self):
+        from launcher_ft2 import Trial
+        from unittest.mock import Mock
+        plan = [[i, 16, 41, m] for i, m in enumerate([10, 11, 19, 21, 25], 1)]
+        series = dict(plan=plan, fight=plan[0], score=[0, 0], confirmed=False)
+        trial = Trial(Mock(), series)
+        self.addCleanup(trial.files.cleanup)
+        trial.launch()
+        gate = trial.folder / 'confirmed'
+        self.assertFalse(gate.exists())
+        series['confirmed'] = True
+        trial.launch()
+        self.assertTrue(gate.exists())
+        series['plan'] = plan[:-1] + [[5, 16, 41, 24]]
+        trial.launch()
+        self.assertEqual(trial.failure, 'boot')

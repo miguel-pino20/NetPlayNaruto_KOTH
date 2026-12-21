@@ -20,7 +20,7 @@ class QueueTests(unittest.TestCase):
 
     @patch("launcher_queue.api_call")
     def test_protocol_and_relative_times(self, api):
-        api.return_value = dict(protocol=6, simulation=True, game="UN6", rules=RULES, counts=dict(searching=0),
+        api.return_value = dict(protocol=7, simulation=True, game="UN6", rules=RULES, counts=dict(searching=0),
                                 state="reserved", offer="abc", methods=["p2p"],
                                 joined="2026-12-20T11:59:50Z", server_time="2026-12-20T12:00:00Z",
                                 deadline="2026-12-20T12:00:13Z")
@@ -28,7 +28,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual((result["joined"], result["deadline"]), (-10, 13))
         self.assertFalse(api.call_args.kwargs["follow_redirects"])
         self.assertEqual(api.call_args.kwargs["extra_headers"], {"X-Netplay-Session": "session"})
-        self.assertEqual(api.call_args.args[3], dict(action="accept", protocol=6, ticket="ticket", game="UN6", offer="abc"))
+        self.assertEqual(api.call_args.args[3], dict(action="accept", protocol=7, ticket="ticket", game="UN6", offer="abc"))
         api.return_value = dict(simulation=False)
         self.assertEqual(request("session", "poll", "ticket"), "update")
         api.side_effect = AccountError("reason: stale_offer", 409)

@@ -1,6 +1,7 @@
 """Camino Ninja card and season standings."""
 import base64
 import io
+import json
 import tkinter as tk
 from datetime import datetime
 from functools import lru_cache
@@ -11,7 +12,7 @@ from PIL import Image, ImageOps, ImageTk
 
 from discord_auth import AccountError, api_call
 from i18n import tr, get_lang
-from launcher_account import village_symbols
+from launcher_account import FightHistory, village_symbols
 from koth_client import DEFAULT_URL
 from launcher_theme import ACCENT, BG, BORDER, GREEN, MUTED, PANEL, RED, TEXT, PillButton
 
@@ -248,6 +249,328 @@ class Standings(tk.Canvas):
             label(.93, y, tr("rank.points", n=row["pc"]) if row["pc"] is not None else "—", GREEN)
 
 
+ROSTER_PATH = "/api/netplay/ranked/un6/characters/"
+TRANSFORMATIONS = frozenset(range(47, 57)) | {73, 75}
+
+def read_roster(session):
+    """Tourney decides eligibility. Never substitute the offline test roster."""
+    try:
+        data = api_call(DEFAULT_URL, "GET", ROSTER_PATH,
+                        extra_headers={"X-Netplay-Session": session}, follow_redirects=False)
+    except AccountError as exc:
+        if exc.code in (401, 403):
+            return [], "rank.expired", []
+        if exc.code in (404, 405):
+            return [], "rank.update", []
+        raise
+    rows = data.get("characters") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return [], "roster.error", []
+    catalog = json.loads(Path(__file__).with_name("chars_un6.json").read_text(encoding="utf8"))["characters"]
+    seen = set()
+    for row in rows:
+        cid = row.get("id") if isinstance(row, dict) else None
+        if (type(cid) is not int or cid in seen or str(cid) not in catalog
+                or row.get("code") != catalog[str(cid)]["code"]
+                or not isinstance(row.get("name"), str) or not row["name"].strip()):
+            return [], "roster.error", []
+        seen.add(cid)
+    rows = [row for row in rows if row["id"] not in TRANSFORMATIONS]
+    saved = data.get("lineup")
+    if saved is None:
+        return [], "lineup.update", []
+    if (not isinstance(saved, list) or len(saved) not in (0, 5)
+            or any(cid is not None and type(cid) is not int for cid in saved)):
+        return [], "roster.error", []
+    return rows, None if rows else "roster.empty", saved
+
+
+def save_lineup(session, picks):
+    try:
+        result = api_call(DEFAULT_URL, "POST", ROSTER_PATH, body={"lineup": picks},
+                          extra_headers={"X-Netplay-Session": session}, follow_redirects=False)
+    except AccountError as exc:
+        return {409: "lineup.changed", 401: "rank.expired", 403: "rank.expired",
+                405: "lineup.update"}.get(exc.code, "lineup.error")
+    return "lineup.saved" if isinstance(result, dict) and result.get("lineup") == picks else "lineup.error"
+
+
+class CharacterPicker(tk.Canvas):
+    def __init__(self, panel):
+        super().__init__(panel.master, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        self.panel = panel
+        self.rows = []
+        self.index = 0
+        self.busy = False
+        self.message = None
+        self.photos = {}
+        self.pending = set()
+        self.tiles = {}
+        self.thumbnails = {}
+        self.saved = [None] * 5
+        self.picks = self.saved.copy()
+        self.slot = 0
+        self.note = None
+        self.editing = False
+        self.slots = {}
+        self.bind("<Configure>", self.render)
+        self.bind("<Button-4>", lambda e: self.navigate("previous"))
+        self.bind("<Button-5>", lambda e: self.navigate("next"))
+        self.bind("<MouseWheel>", lambda e: self.navigate("previous" if e.delta > 0 else "next"))
+        self.bind("<Button-1>", self.click)
+
+    def load(self):
+        if self.busy:
+            return
+        session = self.panel.session
+        self.busy = True
+        self.editing = False
+        self.rows = []
+        self.message = "roster.loading"
+        self.render()
+
+        def done(result, error):
+            if session != self.panel.app.backend.session or self.panel.board is not self:
+                return
+            self.busy = False
+            self.rows, self.message, saved = result if result and not error else ([], "roster.error", [])
+            self.by_id = {item["id"]: i for i, item in enumerate(self.rows)}
+            if self.rows or self.message == "roster.empty":
+                self.note = None
+                dirty = self.picks != self.saved
+                self.saved = saved or [None] * 5
+                source = self.picks if dirty else self.saved
+                self.picks = [cid if cid in self.by_id else None for cid in source]
+                if self.picks != source or (saved and None in saved and not dirty):
+                    self.note = "lineup.changed"
+                self.slot = self.picks.index(None) if None in self.picks else 5
+            self.render()
+
+        self.panel.app._window_task(self, lambda: read_roster(session), done)
+
+    def save(self):
+        if None in self.picks:
+            self.slot = self.picks.index(None)
+            self.note = "lineup.incomplete"
+            self.render()
+            return
+        session = self.panel.session
+        picks = self.picks.copy()
+        self.busy = True
+        self.note = "lineup.saving"
+        self.render()
+
+        def done(result, error):
+            if session != self.panel.app.backend.session or self.panel.board is not self:
+                return
+            self.busy = False
+            if result == "lineup.changed":
+                self.note = result
+                self.load()
+                return
+            self.note = result if result and not error else "lineup.error"
+            if self.note == "lineup.saved":
+                self.saved = picks
+            self.render()
+
+        self.panel.app._window_task(self, lambda: save_lineup(session, picks), done)
+
+    def back(self):
+        if self.editing:
+            self.editing = False
+            self.render()
+        elif not (self.busy and self.rows):
+            self.panel.close_board()
+
+    def navigate(self, key):
+        if self.busy:
+            return
+        if key == "refresh" or (key == "accept" and not self.rows):
+            self.load()
+            return
+        if not self.rows:
+            return
+        if not self.editing:
+            if key == "accept":
+                if self.slot == 5:
+                    self.save()
+                    return
+                self.editing = True
+                self.index = self.by_id.get(self.picks[self.slot], self.index)
+                self.index = min(self.index, len(self.rows)-1)
+            elif key in ("left", "right"):
+                self.slot = (self.slot + (1 if key == "right" else -1)) % 6
+            elif key in ("down", "up"):
+                self.slot = 0 if self.slot == 5 else 5
+        elif key == "accept":
+            self.picks[self.slot] = self.rows[self.index]["id"]
+            self.note = None
+            self.editing = False
+            self.slot = self.picks.index(None) if None in self.picks else 5
+        else:
+            self.index = roster_move(self.index, len(self.rows), self.columns, self.page_size, key)
+        self.render()
+
+    def click(self, event):
+        if self.busy:
+            return
+        if not self.rows:
+            self.load()
+            return
+        if not self.editing:
+            for slot, (x, y, w, h) in self.slots.items():
+                if x <= event.x < x+w and y <= event.y < y+h:
+                    self.slot = slot
+                    self.navigate("accept")
+                    return
+            return
+        if event.y >= self.winfo_height() - 47:
+            if event.x < 110:
+                self.navigate("previous")
+            elif event.x > self.winfo_width() - 110:
+                self.navigate("next")
+            return
+        for index, (x, y, w, h) in self.tiles.items():
+            if x <= event.x < x+w and y <= event.y < y+h:
+                self.index = index
+                self.navigate("accept")
+                return
+
+    def draw_lineup(self, width, height, text):
+        self.slots = {}
+        if width < 280 or height < 200:
+            return
+        w = (width-40)//5 - 8
+        h = min(360, height-160)
+        y = (height-h-50)//2
+        self.lineup_images = []
+        text(width-20, 27, f"{5-self.picks.count(None)} / 5", MUTED, 15, "e")
+        for slot, cid in enumerate(self.picks):
+            x = 24 + slot*(w+8)
+            self.slots[slot] = x, y, w, h
+            active = self.slot == slot
+            self.create_rectangle(x, y, x+w, y+h, fill="#293951" if active else BG,
+                                  outline=ACCENT if active else BORDER, width=3 if active else 1)
+            text(x+w/2, y+20, tr("lineup.fight", number=slot+1), ACCENT if active else TEXT)
+            if cid is None:
+                text(x+w/2, y+h/2+8, "+", MUTED, 32)
+                continue
+            index = self.by_id[cid]
+            self.tiles[index] = self.slots[slot]
+            row = self.rows[index]
+            image = self.photos.get(cid)
+            if image and h > 114:
+                photo = ImageTk.PhotoImage(ImageOps.contain(image, (w-14, h-99)), master=self)
+                self.lineup_images.append(photo)
+                self.create_image(x+w/2, y+h-60, image=photo, anchor="s")
+            text(x+w/2, y+h-37, row["name"], TEXT, 12, width=w-10, justify="center")
+            text(x+w/2, y+h-12, row["code"].upper(), MUTED, 12)
+        active = self.slot == 5
+        self.slots[5] = width/2-105, y+h+12, 210, 36
+        self.create_rectangle(width/2-105, y+h+12, width/2+105, y+h+48,
+                              fill=ACCENT if active else BG, outline=BORDER)
+        text(width/2, y+h+30, tr("lineup.save"), BG if active else TEXT)
+        note = self.note or ("lineup.draft" if self.picks != self.saved else "lineup.hint")
+        text(width/2, y+h+68, tr(note), GREEN if note == "lineup.saved" else ACCENT, 13)
+        text(width/2, y+h+88, tr("roster.preview"), MUTED, 12)
+        self.request_photos()
+
+    def request_photos(self):
+        # Keep a bounded number of requests even when paging quickly.
+        for index in self.tiles:
+            if len(self.pending) >= 4:
+                break
+            cid = self.rows[index]["id"]
+            if cid in self.pending or cid in self.photos:
+                continue
+            self.pending.add(cid)
+
+            def ready(image, error, number=cid):
+                self.pending.discard(number)
+                self.photos[number] = image.crop(image.getbbox()) if image and image.getbbox() else None
+                self.render()
+
+            self.panel.app._window_task(self, lambda n=cid: FightHistory.fetch_portrait(
+                f"/static/characters/{n}.png", 256), ready)
+
+    def render(self, event=None):
+        width, height = self.winfo_width(), self.winfo_height()
+        self.columns = max(3, min(7, width // 160))
+        lines = max(1, min(3, (height-106) // 135))
+        self.page_size = self.columns * lines
+        self.delete("all")
+        self.tiles.clear()
+
+        def text(x, y, value, color=TEXT, size=14, anchor="center", **kw):
+            self.create_text(x, y, text=value, fill=color, anchor=anchor,
+                             font=("Segoe UI", -size, "bold"), **kw)
+
+        title = tr("lineup.fight", number=self.slot+1) if self.editing else tr("lineup.title")
+        text(20, 27, title + "  ·  UN6", ACCENT, 19, "w")
+        if not self.rows:
+            text(width/2, height/2, tr(self.message or "roster.loading"), width=width-50)
+            if not self.busy:
+                text(width/2, height/2+45, tr("store.refresh"), ACCENT)
+            return
+        if not self.editing:
+            self.draw_lineup(width, height, text)
+            return
+        current = self.rows[self.index]
+        text(width-20, 27, current["name"] + "   ·   " + current["code"].upper(),
+             TEXT, 15, "e", width=max(150, width-330))
+        page = self.index // self.page_size
+        pages = (len(self.rows)-1) // self.page_size + 1
+        start = page * self.page_size
+        w = (width-32)//self.columns - 8
+        h = (height-102)//lines - 8
+        if min(w, h) < 30:
+            return
+        visible = {row["id"] for row in self.rows[start:start+self.page_size]}
+        self.thumbnails = {key: photo for key, photo in self.thumbnails.items()
+                           if key[0] in visible and key[1:] == (w, h)}
+        for offset, row in enumerate(self.rows[start:start+self.page_size]):
+            index = start + offset
+            x = 20 + offset % self.columns * (w+8)
+            y = 56 + offset // self.columns * (h+8)
+            self.tiles[index] = x, y, w, h
+            active = index == self.index
+            self.create_rectangle(x, y, x+w, y+h, fill="#293951" if active else BG,
+                                  outline=ACCENT if active else BORDER, width=3 if active else 1)
+            image = self.photos.get(row["id"])
+            if image and h > 70:
+                key = row["id"], w, h
+                if key not in self.thumbnails:
+                    self.thumbnails[key] = ImageTk.PhotoImage(
+                        ImageOps.contain(image, (w-16, h-51)), master=self)
+                photo = self.thumbnails[key]
+                self.create_image(x+w/2, y+h-44, image=photo, anchor="s")
+            elif h > 70:
+                text(x+w/2, y+(h-40)/2, row["code"].upper(), MUTED, 20)
+            text(x+w/2, y+h-22, row["name"], ACCENT if active else TEXT,
+                 12, width=w-10, justify="center")
+            if row["id"] == self.picks[self.slot]:
+                text(x+9, y+13, "✓", GREEN, 17, "w")
+        controls = self.panel.app._controls
+        hint = controls.CATEGORY.get(controls.layout, "Q/E")
+        text(55, height-24, "◀", ACCENT, 20)
+        text(width-55, height-24, "▶", ACCENT, 20)
+        text(width/2, height-33, f"{hint}     {page+1} / {pages}     ·     {len(self.rows)} " + tr("roster.allowed"))
+        text(width/2, height-14, tr("roster.preview"), MUTED, 12)
+        self.request_photos()
+
+
+def roster_move(index, count, columns, size, key):
+    if key in ("previous", "next"):
+        page = (index // size + (-1 if key == "previous" else 1)) % ((count-1)//size+1)
+        return min(count-1, page*size + index % size)
+    if key == "left" and index % columns == 0:
+        return index
+    if key == "right" and index % columns == columns-1:
+        return index
+    target = index + {"left": -1, "right": 1, "up": -columns, "down": columns}.get(key, 0)
+    return target if 0 <= target < count else index
+
+
 class RankedPanel(tk.Frame):
     background_file = SCENE
 
@@ -260,11 +583,15 @@ class RankedPanel(tk.Frame):
         actions = tk.Frame(self, bg=PANEL)
         actions.pack(side="bottom", fill="x", padx=14, pady=(0, 12))
         self.primary = PillButton(actions, command=app.ranked_queue.ask, text=tr("battle.search"))
+        self.pick = PillButton(self, command=self.open_picker, text=tr("lineup.title"))
+        self.pick.pack(side="bottom", fill="x", padx=17, pady=(0, 6))
+        self.pick.bind("<Motion>", lambda e: self.select(3), add="+")
         self.buttons = (self.primary, PillButton(actions, command=self.open_board, text=tr("board.title")),
                         PillButton(actions, command=app._close_play, text=tr("controls.back")))
         for i, button in enumerate(self.buttons):
             button.pack(side="left", expand=True, fill="x", padx=3)
             button.bind("<Motion>", lambda e, n=i: self.select(n), add="+")
+        self.buttons += (self.pick,)
         self.card = tk.Canvas(self, width=378, height=390, bg=PANEL, highlightthickness=0)
         self.card.pack(fill="both", expand=True)
         self.card.bind("<Configure>", self.draw)
@@ -286,6 +613,15 @@ class RankedPanel(tk.Frame):
         if self.board:
             self.board.place_forget()
 
+    def open_picker(self):
+        if not self.session:
+            self.app.open_account()
+            return
+        self.select(3)
+        self.board = CharacterPicker(self)
+        self.show_guide()
+        self.board.load()
+
     def open_board(self):
         if not self.session:
             self.app.open_account()
@@ -294,6 +630,12 @@ class RankedPanel(tk.Frame):
         self.board = Standings(self)
         self.show_guide()
         self.board.load()
+
+    def back(self):
+        if isinstance(self.board, CharacterPicker):
+            self.board.back()
+        else:
+            self.close_board()
 
     def close_board(self):
         if self.board:
@@ -352,8 +694,10 @@ class RankedPanel(tk.Frame):
             self.board.navigate(key)
         elif key == "accept":
             self.buttons[self.cursor].invoke()
-        elif key in ("left", "right", "up", "down"):
-            self.select((self.cursor + (1 if key in ("right", "down") else -1)) % len(self.buttons))
+        elif key in ("up", "down"):
+            self.select(0 if self.cursor == 3 else 3)
+        elif key in ("left", "right"):
+            self.select((self.cursor + (1 if key == "right" else -1)) % len(self.buttons))
 
     def activate(self):
         if self.board:

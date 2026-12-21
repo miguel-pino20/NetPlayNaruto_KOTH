@@ -4,7 +4,7 @@ Documento de diseño para una implementación futura en Tourney, PC y Android. �
 
 ## Seguimiento por sesiones
 
-**Próxima sesión — 3.2 · Validación con dos PC.** Ejecutar una serie completa con dos PCSX2 y la migración 0056. Siguen pendientes las pruebas de ZeroTier y Netplay de la 3.1.1.
+**Próxima sesión — 3.3.9 · Estado competitivo y restricciones.** Queda pendiente probar 3.3.8 entre dos equipos físicos y completar las pruebas entre redes de 3.1, 3.1.1 y 3.2.
 
 Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucciones. Al terminar, marcar con `[x]` cada tarea verificada, actualizar la próxima sesión y registrar fecha, archivos o revisión, pruebas, limitaciones y siguiente paso. Si falta una prueba, dejar la casilla abierta e indicar «Implementado, pendiente de prueba» con el caso exacto. Marcar una sesión **Hecha** cuando se cumplan sus criterios. Conservar el progreso parcial sin repetir pasos ya comprobados.
 
@@ -36,7 +36,16 @@ Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucc
   - [x] Validación del marcador compartido y de los seis marcadores, duplicados y concurrencia en SQLite y PostgreSQL.
   - [x] Dos launchers de prueba con teclado y mando virtual, procesos de juego simulados y servidor local.
   - [ ] Confirmar dos partidas reales consecutivas, desempate, cierre de emulador y caída de red en dos equipos.
-- [ ] **3.3 · Temporadas y recompensas.** Completar la comprobación 6 con simulación del cierre, duplicados y sanciones. Confirmar las reglas pendientes antes de activar premios reales.
+- [x] **3.3 · Temporadas y recompensas en simulación.** Tourney incorpora la migración 0057 y el comando de administración `un6_season`. Véase `UN6-TEMPORADAS.md` en Tourney. Se ensayaron el cierre repetido, la clasificación, el reinicio parcial y las sanciones. Quedan pendientes confirmar los importes finales, los títulos y las reglas antes de activar premios reales.
+- [x] **3.3.1 y 3.3.2 · Catálogo local.** [84 casillas y 12 variantes](un6/personajes.md).
+- [x] **3.3.3 · Banlist en Tourney.** Implementada para el catálogo inicial. Confirmar migraciones 0058 y 0059 en producción antes de integrar.
+- [x] **3.3.4 · Apoyos. Hecha.** [84 posiciones](un6/apoyos.tsv) verificadas en 42 parejas con mandos virtuales. Ambos cursores en Nenhum antes de confirmar.
+- [x] **3.3.5 · Escenarios locales. Hecha.** Se recorrieron 35 mapas en PCSX2 y se verificaron visualmente las seis [opciones competitivas](un6/README.md#335--escenarios). Prueba de selección coincidente con dos núcleos simulados.
+- [x] **3.3.6 · Selector competitivo. Hecha en local.** Camino Ninja → Elegir personaje. Consulta autenticada a `/api/netplay/ranked/un6/characters/`, retratos por ID y elección temporal mientras el panel esté abierto. No modifica las peleas.
+- [x] **3.3.7 · Alineación. Hecha en local.** Cinco posiciones ordenadas por cuenta de Discord, con repetición. [Uso y validación](un6/README.md#alineación-competitiva). Pendiente desplegar la migración 0060 de Tourney y verificar la sesión de producción.
+- [x] **3.3.8 · Sincronización. Hecha en local.** [Protocolo 7](un6/README.md#sincronización-338). Alineaciones y mapas fijos. Selección automática en la primera pelea.
+- [ ] **Validación remota 3.3.8.** Confirmar el arranque en dos PC físicos con Tourney actualizado.
+- [ ] **3.3.9 a 3.3.11 · Serie automática.** Estado competitivo, restricciones, reinicio entre peleas y validación FT3 completa.
 - [ ] **3.4 · Validación PC y Temporada 0.** Verificar PC ↔ PC en redes distintas y registrar incidencias. Separar la prueba inicial de la evaluación posterior de métricas de la comprobación 8.
 - [ ] **3.5 · Android y juego cruzado.** Coordinar con el plan móvil y completar la comprobación 7 para PC ↔ Android y Android ↔ Android. Registrar cada combinación por separado y habilitar únicamente las verificadas.
 
@@ -54,6 +63,10 @@ Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucc
 | 2026-12-20 | 2.2 | [Ficha](../previews/camino-ninja-2.2.png), [búsqueda](../previews/busqueda-2.2.png), [oferta](../previews/oferta-2.2.png) y [aceptación](../previews/aceptacion-2.2.png). 310 pruebas del launcher aprobadas. En Tourney pasaron 268 en cada entorno Django 4.2 y 5.2 con SQLite, con una omitida por requerir PostgreSQL. | 3.1. Sin despliegue ni distribuciones. Pendientes Windows nativo y mando físico. |
 | 2026-12-20 | 3.1 | Implementado en local. [Oferta medida](../previews/oferta-3.1.png) y [ampliación](../previews/ampliar-3.1.png). Pasaron 314 pruebas del launcher. En cada versión de Django pasaron 274 pruebas de home con SQLite y se omitió una exclusiva de PostgreSQL. Pasaron las 16 de cola en PostgreSQL 16 aislado. | Pendiente la comprobación entre redes. Sin despliegue ni distribuciones. |
 | 2026-12-21 | 3.2 | [Serie](../previews/serie-ft2-3.2.png) y [resultado](../previews/resultado-ft2-3.2.png) con datos de prueba. 318 pruebas de PC. En cada entorno de Django, 282 de home aprobadas en SQLite y una omitida, 24 de cola aprobadas en PostgreSQL 16. | Migración 0056 y actualización conjunta pendientes. Sin premios reales. |
+| 2026-12-21 | 3.3.4 y 3.3.5 | Prueba local en Linux, UN6 A35 original. [Herramienta](../tools/prepare_un6.py) y [selección](../un6_selection.py). 71 pruebas aprobadas. PCSX2 confirmó las posiciones de apoyo y los seis escenarios. La prueba se detiene en la vista previa del mapa. | 3.3.6. Validar sincronización real en 3.3.8. |
+| 2026-12-21 | 3.3.6 | `launcher_ranked.py`, `i18n.py`, `test_launcher_ranked.py`. 33 pruebas aprobadas. Tk con mando SDL virtual, teclado, ratón, API simulada e imágenes locales de Tourney. Reintento y retirada de personaje vetado verificados. Faltan los retratos 118 y 120 en el catálogo estático local. | 3.3.7. Verificar sesión de producción y guardar alineación. |
+| 2026-12-21 | 3.3.7 | Launcher y Tourney con base temporal, autenticación simulada, SDL virtual, teclado y ratón. Guardado, reapertura, veto entre lectura y escritura, sustitución de las posiciones afectadas. Pruebas de servidor en Django 4.2.30 y 5.2.18. | 3.3.8. La selección en PCSX2 sigue siendo manual. |
+| 2026-12-21 | 3.3.8 | Dos instancias locales de PCSX2 A35 por UDP. Ambos núcleos llegaron a combate con los mapas 25 y 10 en pruebas separadas. Se probó Tourney por separado y el aviso con mando virtual SDL. | Verificar dos equipos y continuar con 3.3.9. |
 
 **Verificación 2.1.1.** Según el administrador, producción usa PostgreSQL configurado en DJBase/settings.py del servidor. Desarrollo conserva SQLite. En cada entorno pasaron check, makemigrations --check --dry-run y migrate --plan. PostgreSQL completó 268 pruebas de home y 9 comprobaciones adicionales con cliente API y Discord simulado. SQLite completó 267 pruebas y omitió la carrera exclusiva de PostgreSQL. Se probaron entrada simultánea, aceptación doble, rechazo frente a sondeo, cancelación y reto casual frente a entrada en cola. Se corrigió la comparación del identificador JSON del historial y el doble cierre de respuestas en dos pruebas. No se requiere migración adicional a 0054.
 
@@ -62,7 +75,13 @@ En PostgreSQL se bloquean los perfiles por orden de clave y se serializan las tr
 
 **Pruebas 2.1.** Python 3.8.10 con Django 4.2.30 y Python 3.14.10 con Django 5.2.18. En home/test_un6_queue.py se comprueban UN5, reglas, métodos, actividad, bloqueos, retos, tiempos, desconexiones, reintentos y reservas. Cuatro solicitudes concurrentes de una cuenta obtuvieron un éxito y tres conflictos. Seis cuentas formaron tres reservas, con cero buscando. La primera prueba con SQLite compartido en memoria detectó contención. Se reintenta la transacción completa con espera acotada. Se repitió la carrera por la API contra SQLite en archivo, con verificación de Discord simulada. Para activar el servicio en Tourney aplicar las migraciones pendientes hasta 0054 y reiniciar.
 
+### Sesión 3.3 · Simulación de temporadas
+
+La simulación reconstruye las series FT3 terminadas por fecha de cierre. El administrador elige la fecha inicial y ejecuta el cierre. Se conserva el archivo de resultados con PC, máximo, rachas y premios previstos. La temporada 0 dura 30 días por defecto y las siguientes 90. Se conserva el 50 % de la diferencia de MMR respecto a 900. El bono por rango final tiene base cero hasta su aprobación. La simulación no modifica la cola, la tienda ni las tablas públicas.
+
 ### Sesión 3.2 · FT3 de prueba, protocolo 6
+
+El usuario confirmó que el mejor de tres funcionó salvo por el cierre de PCSX2 en Linux. Se añadió el cierre del grupo de procesos propio y de la instancia Flatpak iniciada por el launcher. Se probó con procesos auxiliares. Falta comprobar el cierre real en Linux con FT3.
 
 **Incidencia del 21 de diciembre de 2026.** En una serie P2P de 271 s, ambos clientes mantuvieron la sesión. P1 informó una victoria de P2, mientras P2 siguió enviando una lista vacía. Tras 30 s sin confirmación se anuló la serie. Falta determinar en qué punto de P2 se perdió la lectura. En FT3 se redujo el intervalo del detector de 100 a 20 ms y se omitieron las lecturas de personajes. Ambos clientes actualizados adjuntan números de combate. Repetir con dos PCSX2 y revisar en ambas consolas las líneas `FT3 fight=` para comparar transiciones, disponibilidad de vida y ganador.
 

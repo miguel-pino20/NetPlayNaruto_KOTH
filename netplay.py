@@ -1136,6 +1136,20 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
         from un6_trial import Recorder
         trial = Recorder(os.environ['UN6_TRIAL_DIR'], pine, tag, symbols_tag(args.symbols))
     apply_config(args, core, tag)
+    if trial:
+        from un6_selection import PreparedCore, prepare_fight, validate_plan
+        try:
+            plan = validate_plan(json.loads(trial.path.with_name('plan.json').read_text(encoding='ascii')))
+            selection = prepare_fight(core, pine, tag, plan[0])
+            trial.progress['selection'] = selection
+            trial.publish()
+            core = PreparedCore(core, selection[-1])
+        except (OSError, ValueError, RuntimeError, PineError) as error:
+            print(f'UN6: {error}', flush=True)
+            trial.progress['failure'] = 'boot'
+            trial.publish()
+            core.stop()
+            return 1
     server = None
     sym_server = None
     discovery_game = getattr(args, 'announce_zerotier', None)
@@ -1282,7 +1296,7 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
             nick, replay.port, args.delay, tag, interval=0.8, bind_ip=args.pvp_spectator_address,
             spectator_room=poller.room_id if poller else args.room)
     restart = None
-    if (getattr(args, 'stop_file', None) and args.state and
+    if (not trial and getattr(args, 'stop_file', None) and args.state and
             not getattr(args, 'tournament_fixture', None) and str(getattr(args, 'session_epoch', 0)) == '0'):
         if prepare_restart is None and getattr(args, 'load_slot', None) is not None:
             prepare_restart = lambda: load_match_state(args)
@@ -1354,6 +1368,13 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
     warned_need = None
     sel_seen = 0
     try:
+        if trial:
+            # Wait after opening the room so P2 can obtain the relay endpoint.
+            deadline = time.monotonic() + 60
+            while not trial.path.with_name('confirmed').exists():
+                if stop_requested(args) or time.monotonic() >= deadline:
+                    return 1
+                time.sleep(.05)
         while not stop_requested(args):
             desync, closed = session.step()
             if restart and not closed:

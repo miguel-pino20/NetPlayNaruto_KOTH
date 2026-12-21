@@ -1,4 +1,7 @@
 """PC client for Tourney's UN6 test queue. FT3 trials without live rewards."""
+import json
+from pathlib import Path
+from functools import lru_cache
 from datetime import datetime
 from math import ceil, cos, sin, pi
 from threading import Event, Thread
@@ -19,8 +22,17 @@ ROUTES = {"p2p": "P2P", "netplay": "Netplay", "zerotier": "ZeroTier"}
 CANCEL_KEYS = {"keyboard": "F5", "xbox": "X", "playstation": "□", "switch": "Y", "generic": "X"}
 
 
+@lru_cache(maxsize=1)
+def fighter_codes():
+    try:
+        data = json.loads(Path(__file__).with_name("chars_un6.json").read_text(encoding="utf8"))
+        return {int(k): v["code"].upper() for k, v in data["characters"].items()}
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
 def request(session, action, ticket=None, offer=None, extra=None):
-    body = dict(game="UN6", action=action, protocol=6)
+    body = dict(game="UN6", action=action, protocol=7)
     if action != "status":
         body["ticket"] = ticket
     if action == "join":
@@ -45,7 +57,7 @@ def request(session, action, ticket=None, offer=None, extra=None):
     if result.get("simulation") is not True or result.get("game") != "UN6" or result.get("rules") != RULES:
         return "update"
     state = result["state"]
-    if state != "idle" and result.get("protocol") != 6:
+    if state != "idle" and result.get("protocol") != 7:
         return "update"
     if state not in ("idle", "searching", "reserved", "ready", "measuring", "checking") or not isinstance(result["counts"]["searching"], int):
         raise ValueError("queue response")
@@ -342,7 +354,7 @@ class RankedQueue:
                     self.due = 0
                 elif self.ticket:
                     self.finish()
-                    key = {"probe_offline": "queue.no_probe", "login": "rank.expired", "update": "rank.update", "expired": "queue.expired",
+                    key = {"lineup": "ft2.lineup", "probe_offline": "queue.no_probe", "login": "rank.expired", "update": "rank.update", "expired": "queue.expired",
                            "busy": "queue.busy", "unavailable": "queue.busy"}.get(data, "rank.error")
                     self.notice(tr(key))
             else:
@@ -482,6 +494,12 @@ class RankedQueue:
         if self.trial:
             info = self.trial.series
             label += f" · {info['role'].upper()} · {info['score'][0]} – {info['score'][1]}"
+            if self.trial.plan and not self.trial.failure and info.get("fight"):
+                from un6_selection import STAGES
+                number, p1, p2, stage = info['fight']
+                codes = fighter_codes()
+                caption = (f"{tr('lineup.fight', number=number)} · {codes.get(p1, p1)} vs "
+                           f"{codes.get(p2, p2)} · {STAGES[stage]}")
             if info.get("missing"):
                 caption = tr("ft2.pending", role=info["missing"].upper(), n=info["round"])
         if self.state in ("waiting", "reserved"):
