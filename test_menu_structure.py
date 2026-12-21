@@ -26,7 +26,7 @@ class MenuStructureTests(unittest.TestCase):
         entries = storm.call_args.args[1]()
         self.assertIs(entries, self.app._accordion.call_args.args[1])
         self.assertEqual([key for key, _ in entries],
-                         ["menu.pvp", "nav.koth", "nav.tournaments", "menu.missions", "menu.collection"])
+                         ["menu.pvp", "menu.ranked", "nav.koth", "nav.tournaments", "menu.missions", "menu.collection"])
         group = entries[-1][1]
         self.assertEqual([key for key, _ in group], ["store.nav", "menu.inventory", "menu.games"])
         for key, _ in entries + group:
@@ -39,7 +39,7 @@ class MenuStructureTests(unittest.TestCase):
     def test_equipped_background_never_overrides_fixed_scenes(self):
         app = self.app
         app.v["background_id"] = Mock()
-        scenes = {"menu.pvp": "menu1", "nav.koth": "monte_myoboku", "nav.tournaments": "torneo_1",
+        scenes = {"menu.ranked": "competitivo_5_aldeas", "menu.pvp": "menu1", "nav.koth": "monte_myoboku", "nav.tournaments": "torneo_1",
                   "menu.missions": "misiones", "menu.collection": "coleccion", "store.nav": "tienda",
                   "menu.inventory": "inventario", "menu.games": "juegos"}
         for key, name in scenes.items():

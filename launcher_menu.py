@@ -133,6 +133,8 @@ class ModeMenu(tk.Canvas):
             self.create_polygon(0, cy, w*.05, cy-d, w*.96, cy-d, w, cy, w*.94, cy+d,
                                 w*.04, cy+d, fill=fill, tags="ui")
         description = tr("mode."+key) if not key.startswith("help.") else tr(key)
+        if key == "menu.ranked" and getattr(self, "queue_caption", None):
+            description += "   ·   " + self.queue_caption
         self.create_text(w/2, cy, text=description, width=w*.88, justify="center", fill="#2d190a",
                          font=("Georgia", -size, "bold"), tags="ui")
         if Image:

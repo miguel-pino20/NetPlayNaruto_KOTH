@@ -29,6 +29,7 @@ class ChallengeTests(unittest.TestCase):
     def test_only_active_players_can_be_challenged(self):
         for status, count in [('offline', 2), ('playing', 2), ('active', 3)]:
             menu = Mock(incoming=None, player=dict(status=status, name='Player'))
+            menu.app.ranked_queue.ticket = None
             PlayerMenu.main(menu)
             self.assertEqual(len(menu.page.call_args.args[1]), count)
 

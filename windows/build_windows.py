@@ -11,7 +11,7 @@ import venv
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULES = ("appdata core_link discord_auth hill i18n koth_client launcher launcher_account "
-           "launcher_avatar launcher_core launcher_gamepad launcher_social launcher_profile launcher_menu launcher_koth launcher_tournaments launcher_theme lockstep ipv6_link nat_check nat_pmp netlink netplay "
+           "launcher_avatar launcher_core launcher_gamepad launcher_social launcher_queue launcher_probe launcher_ranked launcher_profile launcher_menu launcher_koth launcher_tournaments launcher_theme lockstep ipv6_link nat_check nat_pmp netlink netplay "
            "node pine pvp_restart release_info rooms scoreboard simgame spectator statesync updater wire zerotier_networks").split()
 
 
@@ -58,6 +58,8 @@ def main():
         command += ["--add-data", f"{path}{os.pathsep}."]
     for asset in map(Path, ("assets/fonts/Knewave-Regular.ttf", "assets/fonts/OFL.txt",
                             "assets/Banner_Menu/Torneo_2.png", "assets/Banner_Menu/torneo_1.png",
+                            "assets/Banner_Menu/competitivo_5_aldeas.png",
+                            *(p.relative_to(ROOT) for p in sorted((ROOT / "assets/ranks").glob("*.png"))),
                             "assets/Banner_Menu/misiones.png", "assets/Banner_Menu/coleccion.png",
                             "assets/Banner_Menu/tienda.png", "assets/Banner_Menu/inventario.png",
                             "assets/Banner_Menu/juegos.png",

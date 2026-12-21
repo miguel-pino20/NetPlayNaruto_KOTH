@@ -43,6 +43,8 @@ import nat_check
 import launcher_core as core
 import launcher_gamepad
 from launcher_social import PlayerMenu, PlayerPanel
+from launcher_ranked import RankedPanel
+from launcher_queue import RankedQueue
 from launcher_menu import ActionPrompt, ControlHints, ModeMenu, OptionsMenu, SidePanel
 import pvp_restart
 import spectator
@@ -185,6 +187,7 @@ class Launcher(tk.Tk):
         apply_style(self)
         ttk.Style(self).configure("Treeview", rowheight=ROW_AV + 8)
         self.blank_av = tk.PhotoImage(width=ROW_AV, height=ROW_AV)   # transparente: alinha linhas sem avatar
+        self.ranked_queue = RankedQueue(self)
         self._build()
         self._sync_mode()
         self._refresh_account()
@@ -477,6 +480,7 @@ class Launcher(tk.Tk):
 
         self._controls = ControlHints(self)
         self._controls.pack(side="bottom", fill="x")
+        self.ranked_queue.attach()
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True)
         self.profile_view = None
@@ -750,10 +754,15 @@ class Launcher(tk.Tk):
 
     def _keyboard_menu(self, event):
         self._controls.show("keyboard")
+        if self.ranked_queue.consume_repeat(event):
+            return "break"
         key = {"F1": "options", "F2": "profile", "F3": "social", "F5": "refresh", "Up": "up", "Down": "down", "Left": "left", "Right": "right",
                "Return": "accept", "KP_Enter": "accept", "Escape": "back"}.get(event.keysym)
-        if (self.profile_inventory or self.store_view or self.history_view) and not isinstance(event.widget, ttk.Entry):
+        if (self.profile_inventory or self.store_view or self.history_view or
+                isinstance(self.extra_view, RankedPanel) and self.extra_view.board) and not isinstance(event.widget, ttk.Entry):
             key = {"q": "previous", "e": "next"}.get(event.keysym.lower(), key)
+        if self.ranked_queue.prompt:
+            return self._menu_key(key)
         if not key or self._other_grab():
             return
         if self._ninja:
@@ -775,7 +784,7 @@ class Launcher(tk.Tk):
 
     def _other_grab(self):
         grab = self.tk.call("grab", "current", self)
-        return bool(grab) and str(grab) not in (str(self._options), str(self._ninja))
+        return bool(grab) and str(grab) not in (str(self._options), str(self._ninja), str(self.ranked_queue.prompt))
 
     def control_form(self, dialog, controls):
         """Keep keyboard and controller focus inside a transient form."""
@@ -851,6 +860,15 @@ class Launcher(tk.Tk):
         self.after(32, self._poll_menu_pad)
 
     def _menu_key(self, key):
+        queue = self.ranked_queue
+        if queue.prompt:
+            queue.prompt.navigate(key)
+            return "break"
+        if time.monotonic() < queue.guard:
+            return "break"
+        if key == "refresh" and queue.ticket:
+            queue.cancel()
+            return "break"
         if self._ninja:
             self._ninja.navigate(key)
             return "break"
@@ -891,6 +909,8 @@ class Launcher(tk.Tk):
                     self.profile_view.load_stats(True)
             elif self.store_view:
                 self.store_view.navigate("refresh")
+            elif isinstance(self.extra_view, RankedPanel):
+                self.extra_view.activate()
             elif self.extra_view and self.extra_view.background_file == "misiones.png" and self.backend.session:
                 self.extra_view.targets[0].invoke()
             elif self.play_view_open:
@@ -904,6 +924,9 @@ class Launcher(tk.Tk):
         if key in ("previous", "next"):
             if self.history_view:
                 key = "left" if key == "previous" else "right"
+            elif isinstance(self.extra_view, RankedPanel) and self.extra_view.board and not self.profile_view:
+                self.extra_view.navigate(key)
+                return "break"
             elif not self.store_view or self.profile_view:
                 return "break"
         if self.history_view:
@@ -1057,6 +1080,8 @@ class Launcher(tk.Tk):
                                padx=16 if child else 8, pady=6 if child else 9, bd=0, relief="flat",
                                highlightbackground=BG if child else PANEL, highlightcolor=ACCENT,
                                highlightthickness=1, takefocus=True)
+            if label == "menu.ranked":
+                self.ranked_label = button
             buttons.append(button)
             button.menu_key = label
             button.base_color = BG if child else PANEL
@@ -1116,7 +1141,7 @@ class Launcher(tk.Tk):
             if self.section.get() == "tournaments":
                 return "Torneo_2.png" if self.tournaments.category.get() == "casual" else "torneo_1.png"
             return "monte_myoboku.png" if self.section.get() == "koth" else "menu1.png"
-        return {"nav.koth": "monte_myoboku.png", "nav.tournaments": "torneo_1.png",
+        return {"menu.ranked": RankedPanel.background_file, "nav.koth": "monte_myoboku.png", "nav.tournaments": "torneo_1.png",
                 "menu.missions": "misiones.png", "menu.collection": "coleccion.png",
                 "store.nav": "tienda.png", "menu.inventory": "inventario.png",
                 "menu.games": "juegos.png"}.get(self.menu_selection[self.v["menu_style"].get()], "menu1.png")
@@ -1124,6 +1149,7 @@ class Launcher(tk.Tk):
     def _navigation(self, parent):
         entries = [
             ("menu.pvp", lambda: self._open_play("casual")),
+            ("menu.ranked", self.open_ranked),
             ("nav.koth", lambda: self._open_play("koth")),
             ("nav.tournaments", lambda: self._open_play("tournaments")),
             ("menu.missions", self.open_missions),
@@ -1224,6 +1250,9 @@ class Launcher(tk.Tk):
             self.store_view = None
 
     def _open_play(self, section):
+        if self.ranked_queue.ticket:
+            self.ranked_queue.notice(tr("queue.block"))
+            return
         self.focus_set()
         self._destroy_store()
         self._destroy_history()
@@ -1262,6 +1291,9 @@ class Launcher(tk.Tk):
         if self.profile_view:
             self._close_profile()
             return
+        if isinstance(self.extra_view, RankedPanel) and self.extra_view.board:
+            self.extra_view.close_board()
+            return
         if self.extra_view:
             self.extra_view.destroy()
             self.extra_view = None
@@ -1284,6 +1316,12 @@ class Launcher(tk.Tk):
         self.focus_set()
         self._sync_navigation()
         return panel
+
+    def open_ranked(self):
+        self.extra_view = RankedPanel(self)
+        self.extra_view.pack(anchor="nw", padx=22, pady=12)
+        self.focus_set()
+        self._sync_navigation()
 
     def open_missions(self):
         panel = self._side_panel("menu.missions", "misiones.png", 365)
@@ -2023,38 +2061,17 @@ class Launcher(tk.Tk):
         self._sync_navigation()
         self._redraw_background()
 
-    def load_store_balance(self):
-        session = self.backend.session
-        if not self.backend.account or not session:
-            return
-        request = self._balance_request = object()
-
-        def work():
-            return api_call(DEFAULT_URL, "GET", "/api/netplay/store/backgrounds/",
-                            extra_headers={"X-Netplay-Session": session}, follow_redirects=False)["balance"]
-
-        def finished(balance, error):
-            if error is None and self._balance_request is request:
-                self.set_store_balance(balance, session)
-
-        self._window_task(self.acct_av, work, finished)
-
     def set_store_balance(self, points, session):
-        if self.backend.account and session == self.backend.session:
-            self._balance_request = None
-            if self.store_view is not None:
-                self.store_view.set_balance(points)
-            self._account_text(subtitle=f'{tr("acct.profile")}  ·  {tr("acct.store_points", points=points)}')
+        if self.backend.account and session == self.backend.session and self.store_view is not None:
+            self.store_view.set_balance(points)
 
     def _refresh_account(self):
         acc, png = self.backend.account, self.backend.avatar_png
         if self._home_nav is self._storm:
             self._home_nav.draw()
         self._sync_navigation()
-        self._balance_request = None
         self._account_text(acc["nick"] if acc else tr("acct.guest"),
                            tr("acct.profile") if acc else tr("acct.login"))
-        self.load_store_balance()
         self._show_origin_banner()
         self.acct_av.set(png if acc else None, acc["nick"][:1] if acc else "?")
         self._nick_hint()
@@ -2071,6 +2088,8 @@ class Launcher(tk.Tk):
             self.players_panel.sync()
         if self.profile_view:
             self.profile_view.on_result(op, ok, err)
+        if isinstance(self.extra_view, RankedPanel) and self.extra_view.session != self.backend.session:
+            self.extra_view.reload()
         if self.extra_view and self.extra_view.background_file == "misiones.png" and self.extra_view.session != self.backend.session:
             self.extra_view.destroy()
             self.extra_view = None
@@ -4049,6 +4068,9 @@ class Launcher(tk.Tk):
         self._start_battle(role, room, direct_settings)
 
     def _start_challenge(self, invite, role):
+        if self.ranked_queue.ticket:
+            self.ranked_queue.notice(tr("queue.block"))
+            return
         if self.backend.running or self._after_sync or self._after_allow or self._boot_cancel or self._koth_pending:
             return
         if self.profile_view:
@@ -4398,6 +4420,7 @@ class Launcher(tk.Tk):
             self._set_status("READY", MUTED)
 
     def destroy(self):
+        self.ranked_queue.disconnect()
         self._close_emulator()
         core.save_config({**self.raw(), "ignore_desync": False})   # o switch de debug nunca e salvo como ON
         self._close_zerotier_rooms()

@@ -13,6 +13,7 @@ from i18n import get_lang, tr
 from launcher_account import FightHistory, player_avatar, portrait_paths, village_symbols
 from launcher_menu import ActionPrompt
 from launcher_social import request
+from launcher_ranked import COLORS, TITLES, draw_badge, rank_name, read_rating
 from launcher_theme import ACCENT, BG, GREEN, MUTED, RED, TEXT
 
 DEFAULT = dict(zoom=100, x=50, y=50, size=92, left=50, bottom=5)
@@ -50,6 +51,8 @@ class ProfileView(tk.Canvas):
         super().__init__(parent, bg=BG, highlightthickness=0, takefocus=True)
         self.app, self.public, self.session = app, public, app.backend.session
         self.user = public or app.backend.account
+        self.rank_info = public or {}
+        self.rank_pending = False
         self.layout = {**DEFAULT, **self.user.get("layout", {})}
         self.private = public.get("private", False) if public else None
         self.stats = public.get("stats") if public else None
@@ -185,15 +188,35 @@ class ProfileView(tk.Canvas):
             if error or not isinstance(data, dict) or "private" not in data:
                 self.message = tr("pf.failed")
             else:
+                if "un6_badge" in data:
+                    self.rank_info = data
                 self.private = data["private"]
                 self.layout = {**DEFAULT, **data.get("layout", {})}
                 self.message = tr("pf.saved") if changes else ""
                 self.edit = None
                 self.app._redraw_background()
+            if "un6_badge" not in self.rank_info and not self.rank_pending:
+                self.load_own_badge()
             self.schedule()
 
         session = self.session
         self.app._window_task(self, lambda: request(session, "settings", **changes), done)
+
+    def load_own_badge(self):
+        # Older social endpoints omit the badge. The rating endpoint is self-only.
+        session = self.session
+        self.rank_pending = True
+
+        def done(result, error):
+            self.rank_pending = False
+            if self.app.backend.session != session or "un6_badge" in self.rank_info:
+                return
+            if not error and result and result[0]:
+                data = result[0]
+                self.rank_info = {"un6_badge": data["rank"] if data["placed"] else None}
+            self.schedule()
+
+        self.app._window_task(self, lambda: read_rating(session), done)
 
     def load_stats(self, force=False):
         if self.public:
@@ -435,6 +458,46 @@ class ProfileView(tk.Canvas):
                 scene.alpha_composite(icon, (tx, cy-icon.height//2))
                 offset = icon.width+5
             text(tx+offset, cy, label, small, width=available-offset, bold=False)
+        # The competitive badge is public, independently of combat statistics.
+        strip = max(46, round(85*scale))
+        sy = pad + ih + pad//2
+        record = self.rank_info.get("un6_card") or {}
+        lines = []
+        if "pc" in record:
+            lines.append("   ·   ".join(tr("board."+key)+" #"+str(record[key])
+                                      for key in ("world", "country", "village") if record.get(key)))
+        if "wins" in record and not (self.public and self.private):
+            rate = str(record["win_rate"])+"%" if record.get("win_rate") is not None else "—"
+            lines.append(f"{tr('stats.wins')} {record['wins']}   ·   {tr('stats.losses')} {record['losses']}   ·   {rate}")
+            lines.append(f"{tr('rank.streak')} {record['streak']}   ·   {tr('rank.best')} {record['best_streak']}")
+            if record.get("peak"):
+                name, division = record["peak"].rsplit(" ", 1)
+                lines.append(tr("board.peak")+"  "+rank_name(name)+" "+division)
+        line_h = small+4
+        extra = line_h*len(lines)
+        box((pad, sy, left-pad, sy+strip+extra))
+        for n, line in enumerate(lines):
+            text(2*pad, sy+strip+n*line_h+small/2, line, small, width=iw-2*pad)
+        rank = self.rank_info.get("un6_badge")
+        valid = (isinstance(rank, dict) and type(rank.get("tier")) is int
+                 and 0 <= rank["tier"] < len(TITLES) and rank.get("division") in ("III", "II", "I"))
+        color = COLORS[rank["tier"]] if valid else TEXT
+        if valid:
+            caption = rank_name(TITLES[rank["tier"]]) + " " + rank["division"]
+        elif "un6_badge" in self.rank_info and rank is None:
+            caption = tr("rank.new")
+        else:
+            caption = tr("rank.loading" if self.rank_pending else "rank.unavailable")
+        try:
+            self.rank_images = draw_badge(self, pad+strip//2, sy+strip//2, strip-6,
+                                          rank if valid else None)
+        except OSError:
+            pass
+        if "pc" in record:
+            caption += "  ·  " + tr("rank.points", n=record["pc"])
+        text(pad+strip, sy+strip*.31, tr("menu.ranked")+" · UN6", small, ACCENT, width=iw-strip-pad)
+        text(pad+strip, sy+strip*.69, caption, title, color, width=iw-strip-pad)
+        ih += strip + pad//2 + extra
         if self.character:
             area = h-ih-3*pad
             ratio = self.layout["size"]/100
