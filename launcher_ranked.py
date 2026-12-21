@@ -797,7 +797,10 @@ class RankedPanel(tk.Frame):
 
     def queue_status(self, caption):
         if hasattr(self, "queue_line"):
-            self.card.itemconfigure(self.queue_line, text=tr("queue.demo")+"   ·   "+caption)
+            self.card.itemconfigure(self.queue_line, text=self.app.ranked_queue.mode_label()+"   ·   "+caption)
         key = "options.cancel" if self.app.ranked_queue.ticket else "battle.search" if self.session else "acct.login"
-        if self.primary._text != tr(key):
-            self.primary.configure(text=tr(key))
+        caption = tr(key)
+        if key == "battle.search":
+            caption = self.app.ranked_queue.unavailable() or caption
+        if self.primary._text != caption:
+            self.primary.configure(text=caption)

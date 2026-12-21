@@ -4,7 +4,7 @@ Documento de diseño para una implementación futura en Tourney, PC y Android. �
 
 ## Seguimiento por sesiones
 
-**Próxima sesión — 3.3.11 · Validación FT3 completa.** Probar de extremo a extremo con dos cuentas. Queda pendiente la validación entre equipos físicos.
+**Próxima sesión — 3.4 · Validación PC y Temporada 0.** La prueba FT3 entre redes distintas fue satisfactoria. Revisar las incidencias pendientes y preparar la Temporada 0.
 
 Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucciones. Al terminar, marcar con `[x]` cada tarea verificada, actualizar la próxima sesión y registrar fecha, archivos o revisión, pruebas, limitaciones y siguiente paso. Si falta una prueba, dejar la casilla abierta e indicar «Implementado, pendiente de prueba» con el caso exacto. Marcar una sesión **Hecha** cuando se cumplan sus criterios. Conservar el progreso parcial sin repetir pasos ya comprobados.
 
@@ -32,7 +32,7 @@ Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucc
 - [ ] **3.1 · Selección de ruta. Implementado, pendiente de prueba entre redes.** Completar la comprobación 3 para Netplay, P2P y ZeroTier con mediciones reales por pareja. Probar ampliación voluntaria, límites mutuos y recuperación ante fallo.
 - [ ] **3.1.1 · Sin acceso al relay original.** Protocolo 4 desplegado en Tourney. Pendiente comprobar la oferta estimada con dos clientes sin ruta directa.
   - [x] Oferta P2P, aceptación mutua y segunda medición con dos jugadores.
-- [ ] **3.2 · Series FT3. Implementado, pendiente de prueba con dos PCSX2.** Completar la comprobación 5 con cuentas de prueba.
+- [ ] **3.2 · Series FT3. Serie real verificada, quedan casos de fallo.** Completar la comprobación 5 con cuentas de prueba.
   - [x] Validación del marcador compartido y de los seis marcadores, duplicados y concurrencia en SQLite y PostgreSQL.
   - [x] Dos launchers de prueba con teclado y mando virtual, procesos de juego simulados y servidor local.
   - [ ] Confirmar dos partidas reales consecutivas, desempate, cierre de emulador y caída de red en dos equipos.
@@ -44,11 +44,15 @@ Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucc
 - [x] **3.3.6 · Selector competitivo. Hecha en local.** Camino Ninja → Elegir personaje. Consulta autenticada a `/api/netplay/ranked/un6/characters/`, retratos por ID y elección temporal mientras el panel esté abierto. No modifica las peleas.
 - [x] **3.3.7 · Alineación. Hecha en local.** Cinco posiciones ordenadas por cuenta de Discord, con repetición. [Uso y validación](un6/README.md#alineación-competitiva). Pendiente desplegar la migración 0060 de Tourney y verificar la sesión de producción.
 - [x] **3.3.8 · Sincronización. Hecha en local.** [Protocolo 7](un6/README.md#sincronización-338). Alineaciones y mapas fijos. Selección automática en la primera pelea.
-- [ ] **Validación remota 3.3.8.** Confirmar el arranque en dos PC físicos con Tourney actualizado.
+- [x] **Validación remota 3.3.8.** Arranque confirmado durante la serie FT3 entre redes distintas.
 - [x] **3.3.9 · Restricciones competitivas. Hecha en local.** [Control de entradas](un6/README.md#restricciones-339) en la apertura automática y bloqueo de Start en NetPad.
 - [x] **3.3.10 · Recarga entre peleas. Hecha en local.** [Protocolo 8](un6/README.md#recarga-3310). Cada resultado confirmado abre un nuevo intento salvo al alcanzar tres victorias. El empate repite personajes y escenario.
-- [ ] **3.3.11 · Validación FT3 en curso.** Empate y recarga verificados en dos PCSX2 locales con dos cuentas de prueba de Tourney. Pendiente confirmar victoria y cierre de la serie tras corregir la lectura de vida en 0x12.
-- [ ] **3.4 · Validación PC y Temporada 0.** Verificar PC ↔ PC en redes distintas y registrar incidencias. Separar la prueba inicial de la evaluación posterior de métricas de la comprobación 8.
+- [x] **3.3.11 · Validación FT3 completada.** El usuario confirmó el funcionamiento de la serie tras corregir la lectura de vida en 0x12.
+- [ ] **3.4 · Validación PC y Temporada 0.**
+  - [x] **3.4.1 · Administración de temporadas.** Gestión desde Django Admin y avisos en el launcher. Despliegue pendiente.
+  - [x] Serie FT3 PC ↔ PC entre redes distintas confirmada por el usuario.
+  - [ ] Completar el registro técnico de la comprobación 7 y revisar incidencias.
+  - [ ] Evaluar las métricas de Temporada 0 según la comprobación 8.
 - [ ] **3.5 · Android y juego cruzado.** Coordinar con el plan móvil y completar la comprobación 7 para PC ↔ Android y Android ↔ Android. Registrar cada combinación por separado y habilitar únicamente las verificadas.
 
 ### Registro de cierre
@@ -71,7 +75,8 @@ Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucc
 | 2026-12-21 | 3.3.8 | Dos instancias locales de PCSX2 A35 por UDP. Ambos núcleos llegaron a combate con los mapas 25 y 10 en pruebas separadas. Se probó Tourney por separado y el aviso con mando virtual SDL. | Verificar dos equipos y continuar con 3.3.9. |
 | 2026-12-21 | 3.3.9 | Dos PCSX2 locales, escenario 10, Start sostenido y Triángulo intermitente en ambos mandos simulados. 351 fotogramas de red sin desincronización detectada. 345 pruebas aprobadas. Atajos del launcher verificados con SDL virtual. | 3.3.10. |
 | 2026-12-21 | 3.3.10 | Dos PCSX2 locales, UDP, tres arranques con recargas inducidas. Tourney probado por separado con empate, informes alternados y cierre 3–2. Mando SDL virtual en el diálogo de abandono. | 3.3.11. Probar resultados reales y recarga con Tourney conectado. |
-| 2026-12-21 | 3.3.11 parcial | Empate real en escenario 21, marcador 0–0 y nueva selección idéntica. En la siguiente pelea ambos clientes descartaron la vida en 0x12. Corregido en competitivo y cubierto por prueba automatizada. | Prueba manual del usuario pendiente. Confirmar primer punto, siguiente selección y cierre a tres victorias. |
+| 2026-12-21 | 3.3.11 | Empate real en escenario 21, marcador 0–0 y nueva selección idéntica. En la siguiente pelea ambos clientes descartaron la vida en 0x12. Corregido en competitivo y cubierto por prueba automatizada. | El usuario confirmó que la serie FT3 funcionó correctamente entre redes distintas. |
+| 2026-12-21 | 3.4.1 | 62 pruebas en PostgreSQL con Django 4.2.30 y 352 del launcher aprobadas. Diálogos comprobados con mando virtual. | Aplicar 0061, actualizar clientes y abrir la temporada desde Django Admin. Ver UN6-TEMPORADAS.md en Tourney. |
 
 **Verificación 2.1.1.** Según el administrador, producción usa PostgreSQL configurado en DJBase/settings.py del servidor. Desarrollo conserva SQLite. En cada entorno pasaron check, makemigrations --check --dry-run y migrate --plan. PostgreSQL completó 268 pruebas de home y 9 comprobaciones adicionales con cliente API y Discord simulado. SQLite completó 267 pruebas y omitió la carrera exclusiva de PostgreSQL. Se probaron entrada simultánea, aceptación doble, rechazo frente a sondeo, cancelación y reto casual frente a entrada en cola. Se corrigió la comparación del identificador JSON del historial y el doble cierre de respuestas en dos pruebas. No se requiere migración adicional a 0054.
 

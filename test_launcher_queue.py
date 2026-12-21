@@ -64,6 +64,26 @@ class QueueTests(unittest.TestCase):
         api.side_effect = AccountError("reason: stale_offer", 409)
         self.assertEqual(request("session", "accept", "ticket", "abc"), "stale_offer")
 
+    @patch("launcher_queue.api_call")
+    def test_official_requires_consistent_mode_and_season_id(self, api):
+        season = dict(id=9, name="Ninja", official=True, state="active", number=0, winner=6, participant=3)
+        api.return_value = dict(simulation=False, game="UN6", rules=RULES, state="idle", season=season,
+                                counts=dict(searching=0), server_time="2026-12-20T11:59:50Z")
+        self.assertEqual(request("session", "status")["season"], season)
+        api.return_value["simulation"] = True
+        self.assertEqual(request("session", "status"), "update")
+        self.q.season = season
+        self.q.join()
+        self.app._window_task.call_args.args[1]()
+        self.assertEqual(api.call_args.args[3]["season_id"], 9)
+
+    def test_inactive_season_cannot_start_search(self):
+        for state in ("scheduled", "paused", "closed"):
+            self.q.season = dict(name="Ninja", state=state, official=True)
+            self.q.ask()
+            self.assertIsNone(self.q.ticket)
+        self.assertEqual(self.q.notice.call_count, 3)
+
     def test_cancel_during_join_and_ignore_delayed_offer(self):
         self.q.join()
         self.q.cancel()

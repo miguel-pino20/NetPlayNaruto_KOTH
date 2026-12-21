@@ -1,4 +1,4 @@
-"""PC client for Tourney's UN6 test queue. FT3 trials without live rewards."""
+"""PC client for Tourney's UN6 test queue. Simulation and official FT3 seasons."""
 import json
 from pathlib import Path
 from functools import lru_cache
@@ -54,7 +54,15 @@ def request(session, action, ticket=None, offer=None, extra=None):
         if exc.code == 400:
             return "invalid"
         raise
-    if result.get("simulation") is not True or result.get("game") != "UN6" or result.get("rules") != RULES:
+    season = result.get("season")
+    if season is not None:
+        if (not isinstance(season, dict) or type(season.get("official")) is not bool
+                or season.get("state") not in ("active", "scheduled", "paused", "closed")
+                or not isinstance(season.get("name"), str)
+                or any(type(season.get(k)) is not int or season[k] < 0
+                       for k in ("id", "number", "winner", "participant"))):
+            return "update"
+    if result.get("simulation") is not (not (season and season["official"])) or result.get("game") != "UN6" or result.get("rules") != RULES:
         return "update"
     state = result["state"]
     if state != "idle" and result.get("protocol") != 8:
@@ -82,7 +90,7 @@ class QueuePrompt(tk.Frame):
         self.previous, self.grabbed = app.focus_get(), app.grab_current()
         self.index = default
         self.armed = monotonic() + .35
-        tk.Label(self, text="UN6   ·   "+tr("queue.demo"), bg=PANEL, fg=ACCENT,
+        tk.Label(self, text="UN6   ·   "+queue.mode_label(), bg=PANEL, fg=ACCENT,
                  font=("Segoe UI", 11, "bold")).pack()
         self.title = tk.Label(self, text=title, bg=PANEL, fg=TEXT, font=("Segoe UI", 17, "bold"))
         self.title.pack(pady=8)
@@ -141,6 +149,7 @@ class RankedQueue:
         self.expanded = self.route_failed = False
         self.local = ""
         self.trial = None
+        self.season = None
         self.session = self.ticket = self.prompt = self.offer = None
         self.pending = self.busy = None
         self.count = self.last = self.online = None
@@ -192,16 +201,31 @@ class RankedQueue:
         self.prompt = QueuePrompt(self, "notice", tr("menu.ranked"), message,
                                   [(tr("controls.back"), self.dismiss)])
 
+    def mode_label(self):
+        return tr("season.live" if self.season and self.season["official"] else "queue.demo")
+
+    def unavailable(self):
+        if self.season and self.season["state"] != "active":
+            return tr("season." + self.season["state"])
+        return ""
+
     def ask(self):
         if self.ticket:
             self.cancel()
+        elif self.unavailable():
+            self.notice(self.season["name"] + " · " + self.unavailable())
         elif not self.app.backend.session:
             self.app.open_account()
         elif self.app.backend.running or self.app._after_sync or self.app._after_allow or self.app._koth_pending:
             self.notice(tr("queue.busy"))
         elif not self.prompt:
+            detail = tr("queue.explain")
+            if self.season:
+                if self.season["official"]:
+                    detail = tr("season.rules", win=self.season["winner"], loss=self.season["participant"])
+                detail = self.season["name"] + "\n\n" + detail
             self.prompt = QueuePrompt(self, "join", tr("battle.search"),
-                tr("queue.explain")+"\n\n"+tr("board.note.world"),
+                detail+"\n\n"+tr("board.note.world"),
                 [(tr("controls.accept"), self.join), (tr("controls.back"), self.dismiss)])
 
     def join(self):
@@ -212,6 +236,7 @@ class RankedQueue:
         address = self.app.v.get("zerotier_address")
         self.local = address.get().strip() if address else ""
         self.expanded = self.route_failed = False
+        self.join_season = self.season["id"] if self.season else None
         self.ticket = str(uuid4())
         self.state = "joining"
         self.started = monotonic()
@@ -319,6 +344,8 @@ class RankedQueue:
         extra = None
         if action == "join":
             extra = dict(methods=["netplay", "p2p"] + (["zerotier"] if self.local and self.local != "0.0.0.0" else []))
+            if self.join_season is not None:
+                extra["season_id"] = self.join_season
         elif action == "report":
             extra = self.report
         elif action == "play":
@@ -354,16 +381,23 @@ class RankedQueue:
                     self.due = 0
                 elif self.ticket:
                     self.finish()
-                    key = {"lineup": "ft2.lineup", "probe_offline": "queue.no_probe", "login": "rank.expired", "update": "rank.update", "expired": "queue.expired",
+                    key = {"season": "season.changed", "lineup": "ft2.lineup", "probe_offline": "queue.no_probe", "login": "rank.expired", "update": "rank.update", "expired": "queue.expired",
                            "busy": "queue.busy", "unavailable": "queue.busy"}.get(data, "rank.error")
                     self.notice(tr(key))
             else:
                 self.failed, self.last = False, now
+                changed = self.season != data.get("season")
+                self.season = data.get("season")
+                if changed and self.prompt and self.prompt.kind == "join":
+                    self.dismiss()
+                    self.notice(tr("season.changed"))
                 self.count = data["counts"]["searching"]
                 self.online = data["counts"].get("online")
                 self.due = now + (2 if self.ticket else 5)
                 if self.ticket:
                     self.receive(data, sent)
+                if changed and hasattr(self.app.extra_view, "queue_status"):
+                    self.app.extra_view.reload()
             self.render()
 
         self.app._window_task(self.app, lambda: request(*args), done)
@@ -377,7 +411,9 @@ class RankedQueue:
             self.finish()
             if series["status"] == "finished":
                 receipt = series["receipt"]
-                detail = tr("ft2.result", p1=series["score"][0], p2=series["score"][1],
+                if hasattr(self.app.extra_view, "queue_status"):
+                    self.app.extra_view.reload()
+                detail = tr("season.result" if self.season and self.season["official"] else "ft2.result", p1=series["score"][0], p2=series["score"][1],
                             role=series["role"].upper(), pc=receipt["pc"], coins=receipt["coins"])
             elif series["status"] == "timeout" and series.get("missing"):
                 detail = tr("ft2.unconfirmed", role=series["missing"].upper(), n=series["round"])
@@ -443,6 +479,8 @@ class RankedQueue:
                  (tr("social.reject"), lambda: self.answer(False))], 1)
 
     def caption(self):
+        if not self.ticket and self.unavailable():
+            return self.unavailable()
         if self.failed and self.last is None:
             return tr("queue.offline")
         caption = tr("queue.count", n="—" if self.count is None else self.count)
@@ -508,7 +546,7 @@ class RankedQueue:
             label += f" {remaining} s"
         if self.state == "searching":
             caption += "    " + tr("queue.unstable" if self.route_failed else "queue.compatible")
-        self.status.configure(text=f'{tr("queue.demo")}  ·  UN6    {label}    {elapsed//60:02}:{elapsed%60:02}    {caption}')
+        self.status.configure(text=f'{self.mode_label()}  ·  UN6    {label}    {elapsed//60:02}:{elapsed%60:02}    {caption}')
 
     def tick(self):
         self.sync()
