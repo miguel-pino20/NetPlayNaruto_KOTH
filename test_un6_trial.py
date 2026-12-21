@@ -23,6 +23,13 @@ class TrialTests(unittest.TestCase):
                         zerotier_address='10.42.0.1', nick='Player')
         self.offer = str(uuid4())
 
+    def test_remote_score_only_updates_display(self):
+        trial = Recorder(self.directory, self.pine, *self.tags)
+        (self.directory / 'score.json').write_text('[0, 1]')
+        self.assertEqual(trial.display_score(), (0, 1))
+        self.assertEqual(trial.score, (0, 0))
+        self.assertEqual(trial.progress['rounds'], [])
+
     def test_official_build_only(self):
         with self.assertRaises(ValueError):
             Recorder(self.directory, self.pine, self.tags[0], 'wrong')
@@ -46,6 +53,18 @@ class TrialTests(unittest.TestCase):
             trial.tick(True, 42, False)
             self.assertEqual(json.loads(trial.path.read_text())['failure'], 'desync')
             casual.assert_not_called()
+
+    def test_short_result_screen_and_skipped_fight(self):
+        trial = Recorder(self.directory, self.pine, *self.tags)
+        detector = trial.detector
+        detector._status = Mock(side_effect=[15, 17, 3, 15, 17, 19, 3])
+        detector._hp = Mock(return_value=(0., 1.))
+        for tick in range(7):
+            with patch('scoreboard.time.monotonic', return_value=tick * .025):
+                trial.tick(True, None, False)
+        trial.record('p2')
+        self.assertEqual(trial.progress['fights'], [2])
+        self.assertEqual(trial.progress['rounds'], ['p2'])
 
     def test_both_roles_same_session(self):
         for method in ('p2p', 'netplay', 'zerotier'):

@@ -45,6 +45,7 @@ class Trial:
         self.series = series
         self.files = tempfile.TemporaryDirectory(prefix='un6-ft2-')
         self.folder = Path(self.files.name)
+        self.sent_score = None
         self.failure = self.process = self.emulator = None
         self.prepared = False
         self.last = monotonic()
@@ -89,6 +90,15 @@ class Trial:
 
     def launch(self):
         series = self.series
+        score = series.get('score')
+        if score is not None and score != self.sent_score:
+            tmp = self.folder / 'score.tmp'
+            try:
+                tmp.write_text(json.dumps(score), encoding='ascii')
+                tmp.replace(self.folder / 'score.json')
+                self.sent_score = score
+            except OSError:
+                pass  # Retry at the next poll.
         if not self.prepared or self.process or not self.active():
             return
         if series['role'] == 'p2' and series['method'] != 'p2p' and not series.get('endpoint'):

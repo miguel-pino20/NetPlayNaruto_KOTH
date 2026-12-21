@@ -14,10 +14,16 @@ class Recorder:
                 or symbols != netlink.UN6_ORIGINAL_SYMBOLS_TAG):
             raise ValueError('FT2: UN6 CRC, state or symbols mismatch')
         self.path = Path(directory) / 'progress.json'
-        self.progress = dict(crc=crc, state_tag=state, symbols=symbols, rounds=[])
+        self.progress = dict(crc=crc, state_tag=state, symbols=symbols, rounds=[], fights=[])
         profile = scoreboard.profile_config(scoreboard.DEFAULTS, 'SLUS-55606', crc)
-        self.detector = scoreboard.HpDetector(profile['detector'], pine.read, self.record)
+        # Catch short result screens without extra character reads on the game thread.
+        config = dict(profile['detector'], poll_ms=20, char_offset=None)
+        self.detector = scoreboard.HpDetector(config, pine.read, self.record)
+        self.detector.on_status = self.trace
         self.connected = False
+
+    def trace(self, previous, current, hp):
+        print(f'FT2 fight={self.detector.fight_number} status={current:#x} hp_read={hp is not None}', flush=True)
 
     def publish(self):
         tmp = self.path.with_suffix('.tmp')
@@ -28,9 +34,25 @@ class Recorder:
     def score(self):
         return tuple(self.progress['rounds'].count(k) for k in ('p1', 'p2'))
 
+    def display_score(self):
+        # Never send the shared score back as locally detected victories.
+        try:
+            values = json.loads(self.path.with_name('score.json').read_text(encoding='ascii'))
+            if isinstance(values, list) and len(values) == 2 and all(
+                    type(n) is int and 0 <= n <= 2 for n in values):
+                return tuple(values)
+        except (OSError, ValueError):
+            pass
+        return self.score
+
     def record(self, winner, chars=None):
         if self.connected and max(self.score) < 2 and len(self.progress['rounds']) < 32:
+            number = self.detector.fight_number
+            if not number or number in self.progress['fights']:
+                return
+            self.progress['fights'].append(number)
             self.progress['rounds'].append(winner)
+            print(f'FT2 fight={number} winner={winner}', flush=True)
             self.publish()
 
     def tick(self, started, desync, closed):

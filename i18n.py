@@ -1284,6 +1284,8 @@ for key, en, pt, es in (
     ("ft2.void", "Trial void · {reason}", "Teste anulado · {reason}", "Serie anulada · {reason}"),
     ("ft2.review", "Reports disagree. Pending review.", "Relatórios diferentes. Em revisão.", "Los reportes no coinciden. Serie en revisión."),
     ("ft2.cancelled", "Cancelled", "Cancelada", "Cancelada"),
+    ("ft2.pending", "Fight {n} · Waiting for {role}", "Luta {n} · Aguardando {role}", "Combate {n} · Esperando confirmación de {role}"),
+    ("ft2.unconfirmed", "Series void. Missing {role} result for fight {n}.", "Série anulada. Faltou o resultado de {role} na luta {n}.", "Serie anulada. Faltó el resultado de {role} para el combate {n}."),
     ("ft2.timeout", "Missing response", "Sem resposta", "Falta de respuesta"),
     ("ft2.desync", "Desync", "Dessincronização", "Desincronización"),
     ("ft2.boot", "Failed to start UN6", "Falha ao iniciar UN6", "No se pudo iniciar UN6"),

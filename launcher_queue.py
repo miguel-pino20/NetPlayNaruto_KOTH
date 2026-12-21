@@ -367,6 +367,8 @@ class RankedQueue:
                 receipt = series["receipt"]
                 detail = tr("ft2.result", p1=series["score"][0], p2=series["score"][1],
                             role=series["role"].upper(), pc=receipt["pc"], coins=receipt["coins"])
+            elif series["status"] == "timeout" and series.get("missing"):
+                detail = tr("ft2.unconfirmed", role=series["missing"].upper(), n=series["round"])
             elif not detail:
                 detail = tr("ft2.review" if series["status"] == "review" else "ft2.void",
                             reason=tr("ft2."+series["status"]))
@@ -480,6 +482,8 @@ class RankedQueue:
         if self.trial:
             info = self.trial.series
             label += f" · {info['role'].upper()} · {info['score'][0]} – {info['score'][1]}"
+            if info.get("missing"):
+                caption = tr("ft2.pending", role=info["missing"].upper(), n=info["round"])
         if self.state in ("waiting", "reserved"):
             label += f" {remaining} s"
         if self.state == "searching":

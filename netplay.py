@@ -1406,7 +1406,6 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                 return 1
             if trial:
                 trial.tick(node.started, desync, closed)
-                koth_scores = trial.score
             if board is not None:
                 board.tick()
             if fixture_results and fixture_results.confirmed_point is not None:
@@ -1455,6 +1454,8 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                     if board is not None:
                         board.set_nicks(names)
                     scores = fixture_results.score if fixture_results else koth_scores
+                    if trial is not None:
+                        scores = trial.display_score()
                     core.set_info(names, pings, scores)
                 except Exception:                           # noqa: BLE001 - purely cosmetic, never stop a match for it
                     pass
