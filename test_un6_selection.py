@@ -107,10 +107,25 @@ class PlanTests(unittest.TestCase):
         from un6_selection import PreparedCore, pad, CROSS
         raw = Mock()
         core = PreparedCore(raw, 297)
-        raw.captured.return_value = {301: (b'x', 7), 397: (b'y', 8)}
-        self.assertEqual(core.captured(4), {4: (pad(CROSS), 7), 100: (b'y', 8)})
+        raw.pine.read.side_effect = [0x200000, 15]
+        raw.captured.return_value = {301: (b'x', 7), 397: (pad(0), 8)}
+        self.assertEqual(core.captured(4), {4: (pad(CROSS), 7), 100: (pad(0), 8)})
         raw.captured.assert_called_once_with(301, 64)
-        core.publish(1, {0: (b'z', 2)})
-        raw.publish.assert_called_once_with(1, {297: (b'z', 2)})
+        core.publish(1, {0: (pad(0), 2)})
+        raw.publish.assert_called_once_with(1, {297: (pad(0), 2)})
         raw.hashes.return_value = {298: 88}
         self.assertEqual(core.hashes(1), {1: 88})
+
+    def test_competitive_gate_and_pause(self):
+        from un6_selection import PreparedCore, pad
+        raw = Mock()
+        core = PreparedCore(raw, 297)
+        held = pad(0x1008)[:12] + bytes([255])*12
+        raw.pine.read.side_effect = [0, 0x200000, 9, 0x200000, 11, 0x200000, 15]
+        for f in (100, 101, 102, 103, 104):
+            raw.captured.return_value = {297+f: (held, 42)}
+            expected = pad(0) if f < 103 else pad(0x1000)[:12] + held[12:]
+            self.assertEqual(core.captured(f), {f: (expected, 42)})
+        for slot in (0, 1):
+            core.publish(slot, {104: (held, 42)})
+            raw.publish.assert_called_with(slot, {401: (expected, 42)})

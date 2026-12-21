@@ -1327,7 +1327,7 @@ for key, en, pt, es in (
     ("lineup.error", "Could not confirm the save. Try again.", "Falha ao confirmar. Tente novamente.", "No se pudo confirmar el guardado. Vuelve a intentarlo."),
     ("lineup.update", "Update Tourney to save lineups.", "Atualize o Tourney para salvar escalações.", "Actualiza Tourney para guardar alineaciones."),
     ("roster.title", "Select character", "Selecionar personagem", "Elegir personaje"),
-    ("roster.preview", "First fight automatic. Select the rest manually.", "Primeira luta automática. Escolha as demais manualmente.", "Primera pelea automática. Selecciona las demás manualmente."),
+    ("roster.preview", "Automatic selection for each fight.", "Seleção automática a cada luta.", "Selección automática en cada pelea."),
     ("roster.allowed", "available", "disponíveis", "disponibles"),
     ("roster.loading", "Loading characters…", "Carregando personagens…", "Cargando personajes…"),
     ("roster.empty", "No characters available.", "Nenhum personagem disponível.", "No hay personajes disponibles."),

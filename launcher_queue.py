@@ -32,7 +32,7 @@ def fighter_codes():
 
 
 def request(session, action, ticket=None, offer=None, extra=None):
-    body = dict(game="UN6", action=action, protocol=7)
+    body = dict(game="UN6", action=action, protocol=8)
     if action != "status":
         body["ticket"] = ticket
     if action == "join":
@@ -57,7 +57,7 @@ def request(session, action, ticket=None, offer=None, extra=None):
     if result.get("simulation") is not True or result.get("game") != "UN6" or result.get("rules") != RULES:
         return "update"
     state = result["state"]
-    if state != "idle" and result.get("protocol") != 7:
+    if state != "idle" and result.get("protocol") != 8:
         return "update"
     if state not in ("idle", "searching", "reserved", "ready", "measuring", "checking") or not isinstance(result["counts"]["searching"], int):
         raise ValueError("queue response")
@@ -493,6 +493,8 @@ class RankedQueue:
         label = tr("queue.retry" if self.failed else "queue."+self.state)
         if self.trial:
             info = self.trial.series
+            if not self.failed and not info.get("confirmed"):
+                label = tr("queue.preparing")
             label += f" · {info['role'].upper()} · {info['score'][0]} – {info['score'][1]}"
             if self.trial.plan and not self.trial.failure and info.get("fight"):
                 from un6_selection import STAGES

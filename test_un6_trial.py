@@ -23,6 +23,55 @@ class TrialTests(unittest.TestCase):
                         zerotier_address='10.42.0.1', nick='Player')
         self.offer = str(uuid4())
 
+    def test_reload_keeps_sparse_local_results(self):
+        r = Recorder(self.directory, self.pine, *self.tags)
+        r.prepared([1, 16, 41, 10, 297], 1)
+        core = Mock()
+        core.get.return_value = 1
+        configure = Mock()
+        fight = [2, 6, 18, 25]
+        with patch('un6_selection.prepare_fight', return_value=fight + [291]):
+            new, wrapped = r.reload(core, self.pine, self.tags[0], fight, configure, lambda: False)
+        self.pine.load_state.assert_called_once_with(9)
+        configure.assert_called_once_with(core)
+        self.assertEqual(wrapped.offset, 291)
+        new.connected = True
+        new.record('p2')
+        new.record('p2')
+        self.assertEqual(new.progress['epoch'], 2)
+        self.assertEqual(new.progress['fights'], [2])
+        self.assertEqual(new.progress['rounds'], ['p2'])
+
+    def test_un6_a35_intermediate_screen_preserves_hp_without_awarding_early(self):
+        for end, expected in (([0x13, 0x14], ['p1']), ([0x14], ['p1']), ([3], [])):
+            with self.subTest(end=end):
+                r = Recorder(self.directory, self.pine, *self.tags)
+                r.prepared([1, 16, 41, 21, 297], 2)
+                states = [0x0F, 0x10, 0x11, 0x12] + end
+                r.detector._status = Mock(side_effect=states)
+                r.detector._hp = Mock(return_value=(1., 0.))
+                for i in range(len(states)):
+                    r.detector.next_poll = 0
+                    r.tick(True, None, False)
+                    if i < 4:
+                        self.assertEqual(r.progress['rounds'], [])
+                self.assertEqual(r.progress['rounds'], expected)
+                self.assertEqual(r.progress['fights'], [2] if expected else [])
+
+    def test_timeout_draw_only_when_tied(self):
+        for hp, expected in [((1., 1.), ['draw']), ((1., 0.), [])]:
+            r = Recorder(self.directory, self.pine, *self.tags)
+            r.prepared([1, 16, 41, 10, 297], 1)
+            # UN6 A35 visits 0x16 before returning to the menu on a timed draw.
+            states = [0x0F, 0x10, 0x11, 0x16, 3]
+            r.detector._status = Mock(side_effect=states)
+            r.detector._hp = Mock(return_value=hp)
+            for _ in states:
+                r.detector.next_poll = 0
+                r.tick(True, None, False)
+            self.assertEqual(r.progress['rounds'], expected)
+            self.assertIsNotNone(r.result_at)
+
     def test_remote_score_only_updates_display(self):
         trial = Recorder(self.directory, self.pine, *self.tags)
         (self.directory / 'score.json').write_text('[0, 1]')
@@ -93,15 +142,22 @@ class SelectionGateTests(unittest.TestCase):
         from launcher_ft2 import Trial
         from unittest.mock import Mock
         plan = [[i, 16, 41, m] for i, m in enumerate([10, 11, 19, 21, 25], 1)]
-        series = dict(plan=plan, fight=plan[0], score=[0, 0], confirmed=False)
+        series = dict(epoch=1, plan=plan, fight=plan[0], score=[0, 0], confirmed=False)
         trial = Trial(Mock(), series)
         self.addCleanup(trial.files.cleanup)
         trial.launch()
-        gate = trial.folder / 'confirmed'
+        gate = trial.folder / 'confirmed-1'
         self.assertFalse(gate.exists())
         series['confirmed'] = True
         trial.launch()
         self.assertTrue(gate.exists())
+        series.update(epoch=2, confirmed=False)
+        trial.launch()
+        self.assertFalse((trial.folder / 'confirmed-2').exists())
+        self.assertEqual(json.loads((trial.folder / 'fight-2.json').read_text()), plan[0])
+        series['confirmed'] = True
+        trial.launch()
+        self.assertTrue((trial.folder / 'confirmed-2').exists())
         series['plan'] = plan[:-1] + [[5, 16, 41, 24]]
         trial.launch()
         self.assertEqual(trial.failure, 'boot')

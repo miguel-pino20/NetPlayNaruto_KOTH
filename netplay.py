@@ -1133,7 +1133,7 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
     tag = state_tag(args.state) if args.state else '00' * 8
     trial = None
     if os.environ.get('UN6_TRIAL_DIR'):
-        from un6_trial import Recorder
+        from un6_trial import Recorder, keep_route
         trial = Recorder(os.environ['UN6_TRIAL_DIR'], pine, tag, symbols_tag(args.symbols))
     apply_config(args, core, tag)
     if trial:
@@ -1141,8 +1141,7 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
         try:
             plan = validate_plan(json.loads(trial.path.with_name('plan.json').read_text(encoding='ascii')))
             selection = prepare_fight(core, pine, tag, plan[0])
-            trial.progress['selection'] = selection
-            trial.publish()
+            trial.prepared(selection, 1)
             core = PreparedCore(core, selection[-1])
         except (OSError, ValueError, RuntimeError, PineError) as error:
             print(f'UN6: {error}', flush=True)
@@ -1367,15 +1366,48 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
     lost_said = False
     warned_need = None
     sel_seen = 0
+    def wait_for_selection(recorder):
+        deadline = time.monotonic() + 60
+        while not recorder.path.with_name(f'confirmed-{recorder.epoch}').exists():
+            if stop_requested(args) or time.monotonic() >= deadline:
+                return False
+            node._keepalive()
+            time.sleep(.05)
+        return True
+
     try:
-        if trial:
-            # Wait after opening the room so P2 can obtain the relay endpoint.
-            deadline = time.monotonic() + 60
-            while not trial.path.with_name('confirmed').exists():
-                if stop_requested(args) or time.monotonic() >= deadline:
-                    return 1
-                time.sleep(.05)
+        if trial and not wait_for_selection(trial):
+            return 1
         while not stop_requested(args):
+            if trial:
+                try:
+                    fight = trial.next_fight(plan)
+                    if fight:
+                        if replay is not None:
+                            replay.close()
+                            replay = node.replay = None
+                        target = os.path.join(args.state_dir, f'{pine.game_id().strip()} (688C83D6).09.p2s')
+                        if state_tag(target) != tag:
+                            raise ValueError('UN6: estado de la ranura 9 modificado')
+                        node._release_hold()
+                        with keep_route(node):
+                            trial, core = trial.reload(core.core, pine, tag, fight,
+                                                       lambda c: apply_config(args, c, tag),
+                                                       lambda: stop_requested(args))
+                        if not wait_for_selection(trial):
+                            return 1
+                        nonce = node.session.to_bytes(4, 'little') + bytes([trial.epoch])
+                        node = node.restarted(core, nonce)
+                        session = NetplaySession(core, node)
+                        flow = GameFlow(pine)
+                        replay = start_replay(node)
+                        seen = soft_seen = shift_seen = tick_seen = watch_seen = sel_seen = force_seen = 0
+                        last, last_frame = time.time(), 0
+                except (OSError, ValueError, RuntimeError, PineError) as error:
+                    print(f'UN6: {error}', flush=True)
+                    trial.progress['failure'] = 'boot'
+                    trial.publish()
+                    return 1
             desync, closed = session.step()
             if restart and not closed:
                 action = restart.step()
@@ -1427,6 +1459,13 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                 return 1
             if trial:
                 trial.tick(node.started, desync, closed)
+                if trial.result_at is not None:
+                    core.result_locked = True
+                    if time.monotonic() - trial.result_at > 45:
+                        print('UN6: Tourney no confirmó el resultado a tiempo.', flush=True)
+                        trial.progress['failure'] = 'network'
+                        trial.publish()
+                        return 1
             if board is not None:
                 board.tick()
             if fixture_results and fixture_results.confirmed_point is not None:

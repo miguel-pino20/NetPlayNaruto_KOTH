@@ -172,28 +172,44 @@ def prepare_fight(core, pine, tag, fight):
     return [number, p1, p2, stage, core.get('frame') - 1]
 
 
+def without_pause(raw):
+    # DualShock 2 buttons are active low. Start has no pressure channel.
+    return raw[:2] + bytes([raw[2] | 0x08]) + raw[3:]
+
+
 class PreparedCore:
     """Expose the frozen map as network frame zero without replaying menu inputs."""
     def __init__(self, core, offset):
         self.core = core
         self.offset = offset
+        self.in_battle = False
+        self.result_locked = False
 
     def __getattr__(self, name):
         return getattr(self.core, name)
 
     def captured(self, first, limit=64):
         data = self.core.captured(first + self.offset, limit)
-        # Confirm the agreed map and VS screen through the normal synchronized input stream.
+        # Gate at capture so both peers replay identical input even if one loads slower.
+        # The first two scripted pulses must finish before handing control back.
+        if data and not self.in_battle and max(data) >= self.offset + 100:
+            ptr = self.core.pine.read(0x617EF0 - 0x1D0, 4)
+            if 0x100000 <= ptr < 0x2000000 and not ptr & 3:
+                self.in_battle = self.core.pine.read(ptr, 4) & 255 == 0x0F
         result = {}
         for frame, (raw, aux) in data.items():
             f = frame - self.offset
-            if f < 100:
+            if self.result_locked:
+                raw = pad(0)
+            elif not self.in_battle or f < 100:
                 raw = pad(CROSS if f in (4, 5, 76, 77) else 0)
-            result[f] = raw, aux
+            result[f] = without_pause(raw), aux
         return result
 
     def publish(self, slot, frames):
-        self.core.publish(slot, {f + self.offset: item for f, item in frames.items()})
+        # Also filter the remote slot before writing to NetPad.
+        self.core.publish(slot, {f + self.offset: (without_pause(raw), aux)
+                                 for f, (raw, aux) in frames.items()})
 
     def hashes(self, first, limit=32):
         return {f - self.offset: value for f, value in self.core.hashes(first + self.offset, limit).items()}

@@ -80,8 +80,26 @@ Aplicar la migración 0060 de Tourney antes de usar esta versión.
 
 ## Sincronización 3.3.8
 
-Actualizar Tourney y los dos launchers. El protocolo 7 separa su cola de los clientes anteriores. Cada participante debe guardar cinco elecciones válidas en **Mi alineación**. Tourney comprueba los vetos al entrar y al crear la serie. Guarda una copia de ambas listas con cinco escenarios distintos elegidos entre los seis permitidos. Editar la alineación después solo afecta a futuras series.
+Actualizar Tourney y los dos launchers. El protocolo 8 separa su cola de los clientes anteriores. Cada participante debe guardar cinco elecciones válidas en **Mi alineación**. Tourney comprueba los vetos al entrar y al crear la serie. Guarda una copia de ambas listas con cinco escenarios distintos elegidos entre los seis permitidos. Editar la alineación después solo afecta a futuras series.
 
 En la primera pelea ambos emuladores preparan los personajes y el escenario con apoyo «Nenhum». Cada cliente comunica el número de pelea, los dos identificadores, el escenario y el fotograma de espera. Tourney exige que coincidan los dos informes antes de permitir el inicio. Una discrepancia envía la serie a revisión. Esta comprobación depende de los datos declarados por los clientes.
 
-Para validar en dos PC, buscar con dos cuentas de prueba, aceptar y comparar la barra de ambos launchers con la selección visible en UN6. Comprobar que el combate inicia sin intervención y que el primer resultado actualiza ambas barras. Un empate mantiene la misma selección. Hasta integrar la recarga automática, seleccionar manualmente las peleas siguientes según los códigos y el escenario de la barra.
+Para validar en dos PC, buscar con dos cuentas de prueba, aceptar y comparar la barra de ambos launchers con la selección visible en UN6. Comprobar que el combate inicia sin intervención y que el primer resultado actualiza ambas barras. Un empate mantiene la misma selección.
+
+## Restricciones 3.3.9
+
+Camino Ninja reutiliza el estado original de UN6 A35. Durante la apertura automática, NetPad solo transmite los pulsos de confirmación programados hasta que el juego indica combate (0x0F). Así, pulsar Atrás durante la preparación no cambia los personajes ni el escenario. Al entrar en combate se habilitan los ataques con Triángulo y el resto de controles de juego.
+
+El filtro desactiva Start en los dos mandos durante la sesión competitiva. El launcher mantiene Start para Opciones y Select para Perfil. Los atajos propios de PCSX2, como la pausa del emulador, quedan fuera del filtro. Esta medida depende del cliente y no acredita la integridad de la partida ante el servidor.
+
+El bloqueo de navegación se aplica en cada preparación automática. Combate Libre usa su flujo habitual.
+
+## Recarga 3.3.10
+
+Actualizar Tourney antes de usar el launcher con protocolo 8. Ambos jugadores necesitan la misma versión. Se reutiliza la migración 0060 y el estado original de la ranura 9. Se conservan los protocolos anteriores en colas separadas.
+
+Tourney numera los intentos desde 1 y calcula la posición de la alineación sumando las victorias de ambos jugadores más uno. Cada intento puede producir un único resultado, aunque lo informen ambos clientes. Un informe válido basta. Una discrepancia en una serie abierta envía el caso a revisión. El empate avanza el número de intento y conserva la posición. Al llegar a tres victorias termina la serie sin otra recarga.
+
+Cada cliente espera la orden de Tourney, comprueba el estado local y recarga PCSX2 sin cerrar el proceso. Prepara ambos personajes, «Nenhum» y el escenario. Los dos clientes deben confirmar la selección y el fotograma antes de reanudar la conexión con un identificador nuevo. Un mensaje anterior no desbloquea la nueva pelea. Si el resultado no llega en 45 segundos o la confirmación de selección tarda más de 60, se detiene la sesión.
+
+Para 3.3.11, comprobar con dos cuentas una victoria, un empate por tiempo y el cierre al tercer punto. Revisar que coincidan marcador y selección en ambas pantallas y que un intento repetido no duplique el punto. Probar el abandono durante la preparación y el cierre de PCSX2. La prueba local de 3.3.10 indujo las recargas y verificó Tourney por separado.

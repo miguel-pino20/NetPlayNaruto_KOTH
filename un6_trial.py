@@ -1,11 +1,33 @@
 """Local IPC between the launcher and one UN6 trial. No Discord credentials."""
 import json
 import os
+import time
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import netlink
 
 WINS_REQUIRED = 3
+
+
+@contextmanager
+def keep_route(node):
+    """Maintain relay registration while the game thread is busy with PINE."""
+    done = threading.Event()
+
+    def pulse():
+        while not done.wait(1):
+            node._keepalive()
+
+    node._keepalive()
+    worker = threading.Thread(target=pulse, daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        done.set()
+        worker.join()
 
 
 class Recorder:
@@ -21,11 +43,58 @@ class Recorder:
         # Catch short result screens without extra character reads on the game thread.
         config = dict(profile['detector'], poll_ms=20, char_offset=None)
         self.detector = scoreboard.HpDetector(config, pine.read, self.record)
+        # A35 can pass through 0x12 after a KO. Keep the last HP sample
+        # until 0x13/0x14 confirms a result, without changing casual games.
+        self.detector.passing.add(0x12)
         self.detector.on_status = self.trace
         self.connected = False
+        self.epoch = 0
+        self.next_check = 0
+        self.saw_exit = False
+        self.result_at = None
+
+    def prepared(self, selection, epoch):
+        self.epoch = epoch
+        self.progress.update(selection=selection, epoch=epoch)
+        self.publish()
+
+    def next_fight(self, plan):
+        now = time.monotonic()
+        if now < self.next_check:
+            return None
+        self.next_check = now + .1
+        path = self.path.with_name(f'fight-{self.epoch+1}.json')
+        if not path.exists():
+            return None
+        fight = json.loads(path.read_text(encoding='ascii'))
+        if fight not in plan:
+            raise ValueError('UN6: pelea fuera de la serie')
+        return fight
+
+    def reload(self, core, pine, tag, fight, configure, stopped):
+        from un6_selection import PreparedCore, prepare_fight
+        core.put('hold', 1)
+        pine.load_state(9)
+        deadline = time.monotonic() + 15
+        while not (core.frozen() and core.get('frame') == 1):
+            if stopped() or time.monotonic() >= deadline:
+                raise TimeoutError('UN6: no se pudo recargar el estado')
+            time.sleep(.05)
+        configure(core)
+        selection = prepare_fight(core, pine, tag, fight)
+        new = Recorder(self.path.parent, pine, tag, self.progress['symbols'])
+        new.progress['rounds'] = self.progress['rounds'].copy()
+        new.progress['fights'] = self.progress['fights'].copy()
+        new.prepared(selection, self.epoch + 1)
+        return new, PreparedCore(core, selection[-1])
 
     def trace(self, previous, current, hp):
-        print(f'FT3 fight={self.detector.fight_number} status={current:#x} hp_read={hp is not None}', flush=True)
+        if self.epoch and previous == self.detector.fight:
+            self.result_at = time.monotonic()
+        if self.epoch and current == 0x10:
+            self.saw_exit = bool(hp and self.detector.decide(hp) == 'draw')
+        number = self.epoch or self.detector.fight_number
+        print(f'FT3 fight={number} status={current:#x} hp_read={hp is not None}', flush=True)
 
     def publish(self):
         tmp = self.path.with_suffix('.tmp')
@@ -49,7 +118,7 @@ class Recorder:
 
     def record(self, winner, chars=None):
         if self.connected and max(self.score) < WINS_REQUIRED and len(self.progress['rounds']) < 32:
-            number = self.detector.fight_number
+            number = self.epoch or self.detector.fight_number
             if not number or number in self.progress['fights']:
                 return
             self.progress['fights'].append(number)
@@ -65,4 +134,9 @@ class Recorder:
             if not self.connected:
                 self.connected = True
                 self.publish()
+            if self.epoch and self.epoch in self.progress['fights']:
+                return
             self.detector.tick()
+            # UN6 can skip the results screen on a timeout with identical health.
+            if self.saw_exit and self.detector.last_status == 3:
+                self.record('draw')

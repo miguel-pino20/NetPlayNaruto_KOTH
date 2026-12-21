@@ -47,7 +47,8 @@ class Trial:
         self.folder = Path(self.files.name)
         self.sent_score = None
         self.plan = None
-        self.confirmed = False
+        self.epoch = 0
+        self.confirmed = 0
         self.failure = self.process = self.emulator = None
         self.prepared = False
         self.last = monotonic()
@@ -105,9 +106,19 @@ class Trial:
                 (self.folder / 'plan.json').write_text(json.dumps(plan), encoding='ascii')
             if self.plan != plan:
                 return self.fail(tr('ft2.mismatch'))
-            if series.get('confirmed') is True and not self.confirmed:
-                (self.folder / 'confirmed').touch()
-                self.confirmed = True
+            epoch = series.get('epoch')
+            if (type(epoch) is not int or not 1 <= epoch <= 32
+                    or epoch not in (self.epoch, self.epoch + 1)
+                    or epoch <= sum(score)):
+                return self.fail(tr('ft2.mismatch'))
+            if epoch != self.epoch:
+                tmp = self.folder / 'next.tmp'
+                tmp.write_text(json.dumps(series['fight']), encoding='ascii')
+                tmp.replace(self.folder / f'fight-{epoch}.json')
+                self.epoch = epoch
+            if series.get('confirmed') is True and self.confirmed != epoch:
+                (self.folder / f'confirmed-{epoch}').touch()
+                self.confirmed = epoch
         except (OSError, ValueError):
             return self.fail(tr('ft2.mismatch'))
         score = series.get('score')
