@@ -124,3 +124,15 @@ class QueueTests(unittest.TestCase):
         self.assertIsNone(self.q.ticket)
         self.q.notice.assert_called_once()
         self.app.start.assert_not_called()
+
+
+class MatchAlertTests(unittest.TestCase):
+    def test_duplicate_poll_and_independent_invites(self):
+        from launcher import Launcher
+        app = Mock(_last_alert={})
+        with patch("launcher.sys.platform", "linux"), patch("launcher.shutil.which", return_value=None):
+            for kind in ("ranked", "challenge"):
+                Launcher.match_alert(app, kind, "one", "UN6")
+                Launcher.match_alert(app, kind, "one", "UN6")
+                Launcher.match_alert(app, kind, "two", "UN6")
+        self.assertEqual(app.bell.call_count, 4)

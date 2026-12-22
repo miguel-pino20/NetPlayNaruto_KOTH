@@ -478,6 +478,8 @@ class RankedQueue:
                 [(tr("controls.accept"), lambda: self.answer(True)),
                  (tr("social.reject"), lambda: self.answer(False))], 1)
 
+            self.app.match_alert("ranked", self.offer, tr("queue.offer") + " · UN6")
+
     def caption(self):
         if not self.ticket and self.unavailable():
             return self.unavailable()

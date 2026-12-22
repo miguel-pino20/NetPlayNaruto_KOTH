@@ -215,12 +215,16 @@ class PlayerPanel(tk.Frame):
                 return
             self.synced_equipment.update(changes)
             self.render(data["players"])
+            invite = data.get("incoming")
+            if invite:
+                app.match_alert("challenge", invite["id"],
+                                tr("social.invite", name=invite["name"], game=invite["game"]))
             if isinstance(app._options, PlayerMenu):
                 app._options.update_invite(data, sent)
-            elif (data.get("incoming") and not app.ranked_queue.ticket and not app.ranked_queue.prompt and not app._options and not app._ninja and not app.dialog
+            elif (invite and not app.ranked_queue.ticket and not app.ranked_queue.prompt and not app._options and not app._ninja and not app.dialog
                   and not app._other_grab() and not app.backend.running and not app._after_sync
                   and not app._after_allow and not app._boot_cancel and not app._koth_pending):
-                app._options = PlayerMenu(self, incoming=data["incoming"])
+                app._options = PlayerMenu(self, incoming=invite)
         # A fresh installation with empty settings must not erase another device's profile.
         changes = {}
         for kind in ("background", "character", "banner"):

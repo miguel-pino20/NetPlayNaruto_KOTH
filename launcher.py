@@ -111,8 +111,70 @@ APP_SUBTITLE = "NETPLAY"
 class Launcher(tk.Tk):
     SHOW_MASCOT = False
 
+    def match_alert(self, kind, event_id, message):
+        """Announce each invitation once. Responses stay in the existing dialog."""
+        if self._last_alert.get(kind) == event_id:
+            return
+        self._last_alert[kind] = event_id
+        self.bell()
+        try:
+            if sys.platform == "win32":
+                self._windows_alert(message)
+            elif sys.platform.startswith("linux") and shutil.which("notify-send"):
+                import html
+                import subprocess
+                def notify():
+                    try:
+                        subprocess.run(["notify-send", "-a", APP_NAME, "-t", "8000",
+                                        APP_NAME, html.escape(message)], timeout=4,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                threading.Thread(target=notify, daemon=True).start()
+        except (OSError, AttributeError, ValueError, tk.TclError):
+            pass  # Desktop notifications are optional.
+
+    def _windows_alert(self, message):
+        import ctypes as c
+        from ctypes import wintypes as w
+
+        # NOTIFYICONDATAW v2. Use the Tk wrapper HWND and a temporary tray icon.
+        class Balloon(c.Structure):
+            _fields_ = [("size", w.DWORD), ("window", w.HWND), ("uid", w.UINT),
+                        ("flags", w.UINT), ("callback", w.UINT), ("icon", w.HICON),
+                        ("tip", w.WCHAR * 128), ("state", w.DWORD), ("mask", w.DWORD),
+                        ("info", w.WCHAR * 256), ("timeout", w.UINT),
+                        ("title", w.WCHAR * 64), ("info_flags", w.DWORD)]
+
+        user = c.windll.user32
+        user.LoadIconW.restype = w.HICON
+        data = Balloon()
+        data.size = Balloon.info_flags.offset + c.sizeof(w.DWORD)
+        data.window = int(self.wm_frame(), 0)
+        data.uid = 61
+        data.flags = 2 | 4 | 16  # NIF_ICON, NIF_TIP, NIF_INFO
+        data.icon = user.LoadIconW(None, 32512)
+        data.tip = data.title = APP_NAME
+        data.info = message.encode("utf-16-le")[:510].decode("utf-16-le", "ignore")
+        data.info_flags = 1 | 16  # Information, sound already played by Tk.
+        notify = c.windll.shell32.Shell_NotifyIconW
+        if getattr(self, "_alert_cleanup", None):
+            self.after_cancel(self._alert_cleanup)
+            notify(2, c.byref(data))
+        if not notify(0, c.byref(data)):
+            user.FlashWindow(w.HWND(data.window), True)
+            self._alert_cleanup = None
+            return
+
+        def remove():
+            notify(2, c.byref(data))
+            self._alert_cleanup = None
+        self._alert_cleanup = self.after(10000, remove)
+
+
     def __init__(self):
         super().__init__(className="UN5Netplay")
+        self._last_alert = {}
         self.title(f"{APP_NAME} {APP_SUBTITLE} - {VERSION}")
         icon = Path(__file__).with_name("un5-netplay.png")
         if not icon.is_file():

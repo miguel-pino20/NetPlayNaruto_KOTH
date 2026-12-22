@@ -1312,7 +1312,7 @@ for key, en, pt, es in (
     ("queue.rival", "Opponent rank · {rival}", "Patente do rival · {rival}", "Rango del rival · {rival}"),
     ("queue.lost", "Cancellation not confirmed. The server expires inactive searches.", "Cancelamento sem confirmação. A busca expira por inatividade.", "No se pudo confirmar la cancelación. El servidor caduca las búsquedas inactivas."),
     ("queue.retry", "Reconnecting…", "Reconectando…", "Reconectando…"),
-    ("queue.offer", "Opponent found", "Rival encontrado", "Rival encontrado"),
+    ("queue.offer", "Match found", "Partida encontrada", "Partida encontrada"),
     ("queue.estimate", "Netplay · Estimated RTT {rtt} ms\nBased on both links to the original server. No end-to-end test.", "Netplay · RTT estimado {rtt} ms\nBaseado nos dois trechos até o servidor original. Sem teste de ponta a ponta.", "Netplay · RTT estimado {rtt} ms\nCalculado con los dos tramos al servidor original. Sin prueba de extremo a extremo."),
     ("queue.metrics", "{route} · RTT {rtt} ms · Jitter {jitter} ms\nLoss {loss}% · Estimated delay (frames) · {delay}", "{route} · RTT {rtt} ms · Jitter {jitter} ms\nPerda {loss}% · Atraso estimado (quadros) · {delay}", "{route} · RTT {rtt} ms · Variación {jitter} ms\nPérdida {loss}% · Retardo estimado (fotogramas) · {delay}"),
     ("queue.measuring", "Measuring routes…", "Medindo rotas…", "Midiendo rutas…"),
