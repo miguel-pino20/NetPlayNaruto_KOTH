@@ -7,6 +7,18 @@ from launcher_queue import RankedQueue
 
 
 class Measurements(unittest.TestCase):
+    @patch('launcher_queue.QueuePrompt')
+    def test_server_limits_and_fast_expansion(self, prompt):
+        q = RankedQueue(Mock())
+        q.send = Mock()
+        data = dict(state='searching', joined=-59, expand_after=60, limit=250, mmr_window=400)
+        q.receive(data, 0)
+        self.assertEqual(q.search_limits, '±400 MMR · ≤250 ms')
+        prompt.assert_not_called()
+        q.receive(dict(data, joined=-60), 0)
+        prompt.assert_called_once()
+        q.send.assert_not_called()
+
     def test_lost_and_reordered(self):
         row = dict.fromkeys(range(20))
         for n in reversed(range(19)):

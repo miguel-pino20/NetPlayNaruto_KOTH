@@ -138,6 +138,10 @@ def direct(info, local, stopped):
             now = time.monotonic()
             if now-start > 9 or (paired and now-paired > 3.7):
                 break
+            # Finish only when both directions have completed on every route.
+            # Keep the full grace period if any response is still outstanding.
+            if index == COUNT and not sent and all(echoes[c] == COUNT for c in routes):
+                break
             if not paired and now >= next_register:
                 packet = b'H'+permit if not cookie else b'R'+permit+cookie+zaddr
                 send(main, packet.ljust(80, b'\0'), broker)
@@ -163,6 +167,8 @@ def direct(info, local, stopped):
                             routes[b'P'] = main, direct
                         if zt and netlink.via_zerotier(local, virtual):
                             routes[b'Z'] = zt, virtual
+                        if not routes:
+                            return {}
                         paired = time.monotonic()
                         results = {code: {} for code in routes}
                         for code in routes:  # Open both NAT mappings before sampling.

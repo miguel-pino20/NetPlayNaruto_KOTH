@@ -50,6 +50,7 @@ Al comenzar, revisar el registro, el estado de ambos repositorios y sus instrucc
 - [x] **3.3.11 · Validación FT3 completada.** El usuario confirmó el funcionamiento de la serie tras corregir la lectura de vida en 0x12.
 - [ ] **3.4 · Validación PC y Temporada 0.**
   - [x] **3.4.1 · Administración de temporadas.** Gestión desde Django Admin y avisos en el launcher. Despliegue pendiente.
+  - [x] Búsqueda rápida UN6. Reserva al entrar el segundo jugador compatible, consultas cada segundo y finalización anticipada de mediciones completas. Validada localmente con dos clientes UDP. Pendiente medir entre redes.
   - [x] Serie FT3 PC ↔ PC entre redes distintas confirmada por el usuario.
   - [ ] Completar el registro técnico de la comprobación 7 y revisar incidencias.
   - [ ] Evaluar las métricas de Temporada 0 según la comprobación 8.
@@ -117,8 +118,8 @@ El protocolo 3 sustituye las cifras fijas de la 2.2. Se mantiene `simulation=tru
 
 - Una pareja compatible por MMR recibe un permiso temporal de medición. Cada extremo envía 20 sondas por método común. P2P usa la dirección observada por el servicio, Netplay pasa por el relay de medición y ZeroTier exige interfaz local detectada y ruta por esa interfaz.
 - Tourney toma el peor valor bilateral de cada métrica. Los límites de prueba son 1 pérdida de 20, 30 ms de variación media y 80 ms entre mínimo y máximo. Compara RTT mediano, variación, pérdida y amplitud con pesos 40/30/20/10. Las medidas se descartan al cambiar de reserva. Se prueba una pareja por vez.
-- La ventana de RTT crece de 80 a 250 ms. Después de cuatro minutos se ofrece llegar a 500 ms como límite experimental de la prueba UDP. Requiere consentimiento mutuo y conserva la espera y el límite de MMR. Las preferencias manuales por transporte y los perfiles de conexión de la sección 5 siguen como propuestas.
-- Tras la doble aceptación se mide de nuevo el mismo método. Si falla, empeora el retardo estimado o sube el RTT más de 25 ms, se conserva la antigüedad y se evitan nuevos intentos con ese rival durante 15 segundos. No hay premios, emulador ni penalización.
+- La ventana de RTT crece de 80 a 250 ms. Después de un minuto se ofrece llegar a 500 ms como límite experimental de la prueba UDP. Requiere consentimiento mutuo y conserva la espera y el límite de MMR. Las preferencias manuales por transporte y los perfiles de conexión de la sección 5 siguen como propuestas.
+- Tras la doble aceptación se mide de nuevo el mismo método. Si falla, empeora el retardo estimado o sube el RTT más de 25 ms, se conserva la antigüedad y se evitan nuevos intentos con ese rival durante 3 segundos. No hay premios, emulador ni penalización.
 - Verificación local con dos launchers Linux, mando virtual SDL y teclado en Acordeón y Storm. Se probaron aceptación, rechazo, cancelación y ampliación con antigüedad adelantada en la base temporal. Para repetir las pruebas UDP de bucle local usar `PYTHONPATH=.:/ruta/a/djToruney python tools/check_un6_probe.py`. Incluye solo relay, P2P sin ZeroTier y ambos simultáneos.
 - Pendiente verificar conexiones reales entre redes, NAT restrictiva, pérdida inducida en red, cambio de conexión, ZeroTier autorizado y su posible retransmisión interna, Windows y mando físico. El servicio de sondas usa un puerto distinto del relay del combate. Comparar ambos antes de habilitar partidas.
 
@@ -271,15 +272,15 @@ Ejemplo ficticio. Con relay de 145 ms, P2P de 62 ms y ZeroTier de 85 ms, elegir 
 
 | Espera individual | Diferencia máxima de MMR | RTT preferido | Prioridad |
 |---|---:|---:|---|
-| 0–15 s | ±50 | 80 ms | Normal |
-| 15–30 s | ±100 | 100 ms | Normal |
-| 30–60 s | ±150 | 130 ms | Media |
-| 1–2 min | ±200 | 160 ms | Alta |
-| 2–3 min | ±300 | 200 ms | Muy alta |
-| 3–4 min | ±400 | 250 ms | Muy alta |
-| Desde 4 min | ±400 inicialmente | Ampliación internacional voluntaria | Máxima |
+| 0–5 s | ±50 | 80 ms | Normal |
+| 5–10 s | ±100 | 100 ms | Normal |
+| 10–20 s | ±150 | 130 ms | Media |
+| 20–30 s | ±200 | 160 ms | Alta |
+| 30–45 s | ±300 | 200 ms | Muy alta |
+| 45–60 s | ±400 | 250 ms | Muy alta |
+| Desde 1 min | ±400 | Ampliación internacional voluntaria | Máxima |
 
-A los cuatro minutos ofrecer **Ampliar búsqueda** o **Seguir esperando** sin perder antigüedad. Sin máximo global permanente de ping. Las conexiones de alta latencia requieren consentimiento de ambos y sincronización viable. No ampliar unilateralmente el margen de habilidad. Esperar más aumenta prioridad entre parejas elegibles, sin anular las preferencias del rival. Si no existe ninguna ruta viable, explicar el motivo y permitir seguir buscando o cancelar.
+Al minuto ofrecer **Ampliar búsqueda** o **Seguir esperando** sin perder antigüedad. El límite ampliado es de 500 ms. Las conexiones de alta latencia requieren consentimiento de ambos y sincronización viable. No ampliar unilateralmente el margen de habilidad. Esperar más aumenta prioridad entre parejas elegibles, sin anular las preferencias del rival. Si no existe ninguna ruta viable, explicar el motivo y permitir seguir buscando o cancelar.
 
 **Opciones → Competitivo.** Adaptativa por defecto, Estricta hasta 100 ms, Equilibrada hasta 160 ms e Internacional para latencias mayores con confirmación. Proponer interruptores para ampliación automática y para permitir cada transporte. Habilitar por defecto todos los compatibles. No crear colas por método, plataforma o región. Si se desactivan todas las rutas, mostrar cómo recuperar una y evitar ingresar en una cola imposible.
 
@@ -332,7 +333,7 @@ Rachas propuestas de 3, 5, 10, 15 y 20 victorias con 5, 10 y 25 Ryō, título y 
 
 1. Inventariar el flujo real de UN6 y acordar reglamento, posicionamiento, límites técnicos, política de privacidad y sanciones. Simular una comunidad pequeña antes de activar premios.
 2. Implementar primero cola y reservas de prueba en Tourney. Validar exclusión de UN5, doble sesión, búsquedas simultáneas, cancelación, expiración, reconexión, contadores y prioridad preservada.
-3. Probar mediciones por pareja en redes distintas. Cubrir NAT restrictiva, ZeroTier ausente, relay único, pérdida, jitter, cambio de ruta, rival recién llegado y espera superior a cuatro minutos. Verificar que nadie recibe una ampliación sin consentimiento.
+3. Probar mediciones por pareja en redes distintas. Cubrir NAT restrictiva, ZeroTier ausente, relay único, pérdida, jitter, cambio de ruta, rival recién llegado y espera superior a un minuto. Verificar que nadie recibe una ampliación sin consentimiento.
 4. Incorporar menú, búsqueda en segundo plano, oferta, indicadores y controles en PC. Comprobar ambos estilos, idiomas, teclado, ratón y mando. Probar visualmente estados sin datos y errores.
 5. Ejecutar FT3 sin premios reales. Validar los seis marcadores, abandono, desincronización, caída del servidor, reportes ausentes, contradictorios o duplicados y cierres del emulador. Verificar una sola actualización por serie.
 6. Probar Elo y tablas con casos de igual nivel, diferencia de 200 puntos, ascenso, descenso, protección, mínimo de cero, posicionamiento, cambios de país y aldea. Simular cierre de temporada dos veces y verificar que no se dupliquen premios.

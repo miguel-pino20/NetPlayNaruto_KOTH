@@ -147,6 +147,7 @@ class RankedQueue:
         self.stop_probe = Event()
         self.nonce = self.report = None
         self.expanded = self.route_failed = False
+        self.search_limits = ""
         self.local = ""
         self.trial = None
         self.season = None
@@ -236,6 +237,7 @@ class RankedQueue:
         address = self.app.v.get("zerotier_address")
         self.local = address.get().strip() if address else ""
         self.expanded = self.route_failed = False
+        self.search_limits = ""
         self.join_season = self.season["id"] if self.season else None
         self.ticket = str(uuid4())
         self.state = "joining"
@@ -393,7 +395,7 @@ class RankedQueue:
                     self.notice(tr("season.changed"))
                 self.count = data["counts"]["searching"]
                 self.online = data["counts"].get("online")
-                self.due = now + (2 if self.ticket else 5)
+                self.due = now + (1 if self.ticket else 5)
                 if self.ticket:
                     self.receive(data, sent)
                 if changed and hasattr(self.app.extra_view, "queue_status"):
@@ -441,7 +443,11 @@ class RankedQueue:
             self.nonce = self.report = None
         if state == "searching":
             self.route_failed = data.get("route_failed", False)
-            if data["joined"] <= -240 and not self.expanded and not self.prompt:
+            self.search_limits = ""
+            if "mmr_window" in data and "limit" in data:
+                self.search_limits = f'±{data["mmr_window"]} MMR · ≤{data["limit"]} ms'
+            # Older Tourney versions only accept expansion after four minutes.
+            if data["joined"] <= -data.get("expand_after", 240) and not self.expanded and not self.prompt:
                 self.expanded = True
                 self.prompt = QueuePrompt(self, "expand", tr("queue.expand"), tr("queue.limit"),
                     [(tr("queue.expand"), self.expand), (tr("queue.keep"), self.dismiss)], 1)
@@ -547,7 +553,9 @@ class RankedQueue:
         if self.state in ("waiting", "reserved"):
             label += f" {remaining} s"
         if self.state == "searching":
-            caption += "    " + tr("queue.unstable" if self.route_failed else "queue.compatible")
+            caption += "    " + (self.search_limits or tr("queue.compatible"))
+            if self.route_failed:
+                caption += " · " + tr("queue.unstable")
         self.status.configure(text=f'{self.mode_label()}  ·  UN6    {label}    {elapsed//60:02}:{elapsed%60:02}    {caption}')
 
     def tick(self):
