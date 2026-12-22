@@ -89,7 +89,13 @@ class Recorder:
         return new, PreparedCore(core, selection[-1])
 
     def trace(self, previous, current, hp):
-        if self.epoch and previous == self.detector.fight:
+        # A temporary departure from 0x0F (e.g. a transformation) is not
+        # evidence of a result. Keep accepting input through intermediate states.
+        if self.epoch and current == self.detector.fight:
+            self.saw_exit = False
+            self.result_at = None
+        elif (self.epoch and self.detector.fight_number and self.result_at is None
+              and (current in self.detector.results or current == 3)):
             self.result_at = time.monotonic()
         if self.epoch and current == 0x10:
             self.saw_exit = bool(hp and self.detector.decide(hp) == 'draw')

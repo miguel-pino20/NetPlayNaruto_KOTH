@@ -58,6 +58,25 @@ class TrialTests(unittest.TestCase):
                 self.assertEqual(r.progress['rounds'], expected)
                 self.assertEqual(r.progress['fights'], [2] if expected else [])
 
+    def test_transient_battle_exit_keeps_pad_live_until_results(self):
+        from un6_selection import PreparedCore, pad, CROSS
+        r = Recorder(self.directory, self.pine, *self.tags)
+        r.prepared([1, 16, 41, 10, 297], 2)
+        core = PreparedCore(Mock(), 297)
+        core.in_battle = True
+        core.core.captured.return_value = {497: (pad(CROSS), 7)}
+        states = [3, 0x0f, 0x10, 0x11, 0x12, 0x0f, 0x10, 0x11, 0x13]
+        r.detector._status = Mock(side_effect=states)
+        r.detector._hp = Mock(side_effect=[(.8, .8), (0., .7)])
+        for i in range(len(states)):
+            r.detector.next_poll = 0
+            r.tick(True, None, False)
+            core.result_locked = r.result_at is not None
+            finished = i == len(states)-1
+            self.assertEqual(core.result_locked, finished)
+            self.assertEqual(core.captured(200)[200], (pad(0 if finished else CROSS), 7))
+            self.assertEqual(r.progress['rounds'], ['p2'] if finished else [])
+
     def test_timeout_draw_only_when_tied(self):
         for hp, expected in [((1., 1.), ['draw']), ((1., 0.), [])]:
             r = Recorder(self.directory, self.pine, *self.tags)

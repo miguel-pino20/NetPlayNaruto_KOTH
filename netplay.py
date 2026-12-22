@@ -1459,8 +1459,8 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                 return 1
             if trial:
                 trial.tick(node.started, desync, closed)
+                core.result_locked = trial.result_at is not None
                 if trial.result_at is not None:
-                    core.result_locked = True
                     if time.monotonic() - trial.result_at > 45:
                         print('UN6: Tourney no confirmó el resultado a tiempo.', flush=True)
                         trial.progress['failure'] = 'network'
