@@ -140,6 +140,7 @@ class Recorder:
 
     def tick(self, started, desync, closed):
         if desync is not None or closed:
+            self.progress['source'] = 'session'
             self.progress['failure'] = 'desync' if desync is not None else 'closed'
             self.publish()
         elif started:

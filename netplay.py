@@ -1453,6 +1453,9 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                     continue
             if ((node.p2p_only or node.p2p_auto) and not node.started and node.peers
                     and time.perf_counter() - min(p.t0 for p in node.peers.values()) >= 25):
+                if trial:
+                    trial.progress.update(failure='network', source='startup_timeout')
+                    trial.publish()
                 if ipv6:
                     print('failed: sin enlace IPv6 en 25 s. Comprueba la invitación, la red y UDP 47400 en P1.', flush=True)
                 elif node.p2p_auto:
@@ -1461,6 +1464,9 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                     print('failed: no se completó el enlace P2P en 25 s. Comprueba la NAT de ambos equipos o elige Netplay.', flush=True)
                 return 1
             if fixture_deadline and not node.started and time.monotonic() >= fixture_deadline:
+                if trial:
+                    trial.progress.update(failure='network', source='startup_timeout')
+                    trial.publish()
                 print(f'ZeroTier: conexión agotada. {fixture_udp_timeout(node)}', flush=True)
                 return 1
             if trial:

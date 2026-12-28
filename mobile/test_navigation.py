@@ -3159,20 +3159,34 @@ class MobileLayoutTest(unittest.TestCase):
                 self.assertIs(nav.focus, picker)
                 tap(picker) if touch else press(0)
                 settle()
+            number = slots.index(picker)
+            if number == 1:
+                if touch:
+                    choose(tr('lineup.used', number=1))
+                else:
+                    press(14)
+                    press(0)
+                settle()
+                self.assertEqual(picker.text, '+')
+                self.assertEqual(nav.scope().title, tr('lineup.used', number=1))
+            row = roster['characters'][number+1]
+            label = f"{row['id']} · {row['name']}"
             if touch:
-                choose('2 · Sasuke')
+                choose(label)
             else:
-                press(14)
-                self.assertEqual(nav.focus.text, '2 · Sasuke')
+                for _ in range(number+1-int(number == 1)):
+                    press(14)
+                self.assertEqual(nav.focus.text, label)
                 press(0)
             settle()
-            self.assertEqual(picker.text, '2 · Sasuke')
-            self.assertEqual(picker.photo.source, str(portrait))
-            self.assertEqual(picker.photo.opacity, 1)
-            self.assertEqual(picker.code.opacity, 0)
+            self.assertEqual(picker.text, label)
+            if number == 0:
+                self.assertEqual(picker.photo.source, str(portrait))
+                self.assertEqual(picker.photo.opacity, 1)
+                self.assertEqual(picker.code.opacity, 0)
             self.assertIs(nav.focus, picker)
         choose('Guardar')
-        self.assertEqual(sent, [[2]*5])
+        self.assertEqual(sent, [[row['id'] for row in roster['characters'][1:6]]])
         if touch:
             tap(next(w for w in controls(nav.root) if w.text == 'Atrás'))
         else:

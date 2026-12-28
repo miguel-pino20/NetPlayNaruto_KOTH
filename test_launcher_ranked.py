@@ -142,7 +142,9 @@ class RosterTests(unittest.TestCase):
     @patch("launcher_ranked.api_call")
     def test_save_order_and_conflict(self, api):
         from launcher_ranked import save_lineup
-        picks = [16, 6, 16, 18, 1]
+        self.assertEqual(save_lineup("token", [36, 6, 36, 18, 1]), "lineup.hint")
+        api.assert_not_called()
+        picks = [16, 6, 36, 18, 1]
         api.return_value = {"lineup": picks}
         self.assertEqual(save_lineup("token", picks), "lineup.saved")
         api.assert_called_once_with(ANY, "POST", "/api/netplay/ranked/un6/characters/",
@@ -157,3 +159,22 @@ class RosterTests(unittest.TestCase):
         CharacterPicker.save(picker)
         self.assertEqual(picker.slot, 3)
         picker.panel.app._window_task.assert_not_called()
+
+    def test_virtual_pad_blocks_reuse(self):
+        from launcher_gamepad import SDLController
+        from launcher_ranked import CharacterPicker
+        picker = Mock(busy=False, rows=[dict(id=36), dict(id=6)], index=0,
+                      picks=[36, None, None, None, None], slot=1, editing=False,
+                      by_id={36: 0, 6: 1}, columns=2, page_size=2)
+        pad = Mock()
+        def press(button):
+            pad.s.SDL_GameControllerGetButton.side_effect = lambda _, n: n == button
+            CharacterPicker.navigate(picker, SDLController._read(pad, None))
+        press(0)
+        press(0)
+        self.assertTrue(picker.editing)
+        self.assertIsNone(picker.picks[1])
+        press(14)
+        press(0)
+        self.assertEqual(picker.picks, [36, 6, None, None, None])
+        self.assertEqual(picker.slot, 2)

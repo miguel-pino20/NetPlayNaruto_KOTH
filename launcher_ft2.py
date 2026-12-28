@@ -159,7 +159,7 @@ class Trial:
         except (OSError, ValueError):
             pass
         if self.process.poll() is not None:
-            return dict(failure=self.progress.get('failure', 'closed'))
+            return dict(failure=self.progress.get('failure', 'closed'), source=self.progress.get('source', 'process'))
         if self.series['role'] == 'p1':
             if self.series['method'] == 'zerotier':
                 self.progress['endpoint'] = self.queue.local

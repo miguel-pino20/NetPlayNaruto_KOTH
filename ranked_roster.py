@@ -25,6 +25,7 @@ def parse_roster(data):
     if (not isinstance(saved, list) or len(saved) not in (0, 5)
             or any(cid is not None and type(cid) is not int for cid in saved)):
         return [], "roster.error", []
+    saved = [cid if cid not in saved[:i] else None for i, cid in enumerate(saved)]
     return rows, None if rows else "roster.empty", saved
 
 

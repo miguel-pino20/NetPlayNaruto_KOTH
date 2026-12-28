@@ -14,7 +14,7 @@ from i18n import tr
 from launcher_ranked import TITLES, rank_name
 from launcher_theme import ACCENT, BG, BORDER, PANEL, TEXT, PillButton
 
-from ranked_protocol import PATH, RULES, ROUTES, request as queue_request
+from ranked_protocol import PATH, RULES, ROUTES, failure_reason, request as queue_request
 
 CANCEL_KEYS = {"keyboard": "F5", "xbox": "X", "playstation": "□", "switch": "Y", "generic": "X"}
 
@@ -372,7 +372,7 @@ class RankedQueue:
                 detail = tr("ft2.unconfirmed", role=series["missing"].upper(), n=series["round"])
             elif not detail:
                 detail = tr("ft2.review" if series["status"] == "review" else "ft2.void",
-                            reason=tr("ft2."+series["status"]))
+                            reason=failure_reason(series))
             self.notice(detail+"\n"+tr("ft2.cooldown"))
             return
         if not self.trial:

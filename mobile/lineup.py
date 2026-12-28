@@ -104,6 +104,9 @@ class Lineup:
         cards = []
 
         def select(cid):
+            if cid in self.picks and self.picks[slot] != cid:
+                dialog.title = tr('lineup.used', number=self.picks.index(cid)+1)
+                return
             self.picks[slot] = cid
             self.fill(self.slots[slot], cid)
             dialog.dismiss(animation=False)
@@ -135,6 +138,9 @@ class Lineup:
                 if cid == self.picks[slot]:
                     card.background_color = (.13, .38, .34, 1)
                 self.fill(card, cid)
+                if cid in self.picks and cid != self.picks[slot]:
+                    card.text = tr('lineup.used', number=self.picks.index(cid)+1)
+                    card.background_color = (.32, .19, .13, 1)
                 cards.append(card)
             if nav.scope() is dialog:
                 nav.sync()

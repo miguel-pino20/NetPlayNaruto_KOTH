@@ -526,7 +526,7 @@ class Hub:
         def save():
             picks = lineup.picks.copy()
             if None in picks:
-                self.app.say('Selecciona los cinco personajes.')
+                self.app.say(tr('lineup.hint'))
                 return
             def confirm(result):
                 self.app.say('Alineación guardada.' if result.get('lineup') == picks else

@@ -11,7 +11,7 @@ from uuid import UUID
 from appdata import write_json
 from discord_auth import AccountError
 from netlink import via_zerotier
-from ranked_protocol import request
+from ranked_protocol import failure_reason, request
 from un6_selection import validate_plan
 
 if __package__:
@@ -89,7 +89,7 @@ class Series:
         except (OSError, ValueError):
             progress = {}
         if not running:
-            return dict(failure=progress.get('failure', 'closed'))
+            return dict(failure=progress.get('failure', 'closed'), source=progress.get('source', 'process'))
         if self.role == 'p1':
             if self.method == 'zerotier':
                 progress['endpoint'] = match['address']
@@ -101,7 +101,7 @@ class Series:
 
     def result(self, data):
         if data['status'] != 'finished':
-            raise RuntimeError('UN6: serie sin confirmar · ' + data['status'])
+            raise RuntimeError('UN6 · ' + failure_reason(data))
         score, receipt = data['score'], data['receipt']
         if (data['role'] != self.role or not isinstance(score, list) or len(score) != 2
                 or any(type(n) is not int or not old <= n <= 3 for old, n in zip(self.score, score))

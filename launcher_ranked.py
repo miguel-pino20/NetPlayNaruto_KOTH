@@ -237,6 +237,8 @@ def read_roster(session):
 
 
 def save_lineup(session, picks):
+    if len(picks) != 5 or None in picks or len(set(picks)) != 5:
+        return "lineup.hint"
     try:
         result = api_call(DEFAULT_URL, "POST", ROSTER_PATH, body={"lineup": picks},
                           extra_headers={"X-Netplay-Session": session}, follow_redirects=False)
@@ -354,7 +356,11 @@ class CharacterPicker(tk.Canvas):
             elif key in ("down", "up"):
                 self.slot = 0 if self.slot == 5 else 5
         elif key == "accept":
-            self.picks[self.slot] = self.rows[self.index]["id"]
+            cid = self.rows[self.index]["id"]
+            if cid in self.picks and self.picks[self.slot] != cid:
+                self.render()
+                return
+            self.picks[self.slot] = cid
             self.note = None
             self.editing = False
             self.slot = self.picks.index(None) if None in self.picks else 5
@@ -501,12 +507,17 @@ class CharacterPicker(tk.Canvas):
                  12, width=w-10, justify="center")
             if row["id"] == self.picks[self.slot]:
                 text(x+9, y+13, "✓", GREEN, 17, "w")
+            elif row["id"] in self.picks:
+                text(x+9, y+13, tr("lineup.fight", number=self.picks.index(row["id"])+1), ACCENT, 13, "w")
         controls = self.panel.app._controls
         hint = controls.CATEGORY.get(controls.layout, "Q/E")
         text(55, height-24, "◀", ACCENT, 20)
         text(width-55, height-24, "▶", ACCENT, 20)
         text(width/2, height-33, f"{hint}     {page+1} / {pages}     ·     {len(self.rows)} " + tr("roster.allowed"))
-        text(width/2, height-14, tr("roster.preview"), MUTED, 12)
+        cid = self.rows[self.index]["id"]
+        used = cid in self.picks and cid != self.picks[self.slot]
+        text(width/2, height-14, tr("lineup.used", number=self.picks.index(cid)+1) if used
+             else tr("roster.preview"), ACCENT if used else MUTED, 12)
         self.request_photos()
 
 

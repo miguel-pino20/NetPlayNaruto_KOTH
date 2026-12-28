@@ -33,13 +33,19 @@ class QueueTests(unittest.TestCase):
         self.assertIsNone(self.q.ticket)
         self.q.notice.assert_called_once()
 
+    def test_failure_diagnostics(self):
+        from i18n import tr
+        for reason, source in (("closed", "process"), ("closed", "session"), ("network", "startup_timeout")):
+            self.q.series(dict(status=reason, failure_source=source))
+            self.assertIn(tr("ft2." + source), self.q.notice.call_args.args[0])
+
     def test_ft3_exit_during_preparation(self):
         from launcher_ft2 import Trial
         trial = self.q.trial = Trial(self.q, {})
         self.addCleanup(trial.files.cleanup)
         trial.process = Mock()
         trial.process.poll.return_value = 1
-        self.assertEqual(trial.payload(), {'failure': 'closed'})
+        self.assertEqual(trial.payload(), {'failure': 'closed', 'source': 'process'})
         self.q.series(dict(status='closed'))
         self.app.stop.assert_not_called()
         self.assertIsNone(self.q.trial)

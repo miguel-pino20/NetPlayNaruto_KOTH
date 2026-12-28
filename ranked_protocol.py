@@ -57,3 +57,15 @@ def request(api_call, session, action, ticket=None, offer=None, extra=None):
                                                 and set(result["methods"]).intersection(ROUTES)):
         raise ValueError("invalid offer")
     return result
+
+
+def failure_reason(series):
+    """Describe the observed event without assigning responsibility."""
+    from i18n import tr
+    status = series["status"]
+    source = series.get("failure_source")
+    if status == "closed" and source in ("session", "process"):
+        return tr("ft2." + source)
+    if status == "network" and source == "startup_timeout":
+        return tr("ft2.startup_timeout")
+    return tr("ft2." + status)
