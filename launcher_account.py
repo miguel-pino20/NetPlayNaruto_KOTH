@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import io
-from collections import Counter
+from profile_summary import read_stats
 from threading import Event
 import json
 from functools import lru_cache
@@ -174,45 +174,10 @@ class DiscordDialog(_Dialog):
 
 
 def profile_stats(session, cancelled):
-    counts = Counter()
-    characters = Counter()
-    victories = Counter()
-    portraits = {}
-    page = 1
-    while not cancelled.is_set():
-        path = "/api/netplay/history/?summary=1" if page == 1 else f"/api/netplay/history/?page={page}"
-        data = api_call(DEFAULT_URL, "GET", path, follow_redirects=False,
+    def fetch(endpoint):
+        return api_call(DEFAULT_URL, "GET", "/api/netplay/" + endpoint, follow_redirects=False,
                         extra_headers={"X-Netplay-Session": session, "Accept-Language": "es"})
-        # Older Tourney versions ignore summary and return the first page.
-        if page == 1 and "stats" in data:
-            return data["stats"]
-        if data["page"] != page:
-            raise ValueError("History changed during loading")
-        for fight in data["fights"]:
-            counts[{"Victoria": "wins", "Derrota": "losses", "Empate": "draws"}[fight["outcome"]]] += 1
-            players = fight["players"]
-            rivals = [i for i, player in enumerate(players) if player["name"] == fight["rival"]]
-            if len(players) != 2 or len(rivals) != 1:
-                continue
-            own = players[1 - rivals[0]]
-            name = (own.get("character") or "").strip()
-            if name:
-                characters[name] += 1
-                if fight["outcome"] == "Victoria":
-                    victories[name] += 1
-                if own.get("portrait"):
-                    portraits[name] = own["portrait"]
-        if page >= data["pages"]:
-            break
-        page += 1
-    total = sum(counts.values())
-    favorites = [
-        dict(name=name, uses=uses, wins=victories[name], rate=100 * victories[name] / uses,
-             portrait=portraits.get(name))
-        for name, uses in characters.most_common(5)
-    ]
-    return dict(total=total, wins=counts["wins"], losses=counts["losses"],
-                rate=100 * counts["wins"] / total if total else 0, favorites=favorites)
+    return read_stats(fetch, cancelled)
 
 
 @lru_cache(maxsize=32)

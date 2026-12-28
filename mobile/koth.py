@@ -90,7 +90,7 @@ def play_round(config, snapshot, state, symbols, stop):
         os.environ.pop('UN5_SPECTATOR_SOURCES', None)
 
 
-def run_koth(config, report):
+def run_koth(config, report, notify=None):
     parent_stop = Path(config['stop_file'])
     report('preparing', tr('KOTH · Descargando los archivos de la partida. Vuelve a ARMSX2.'))
     state, symbols = prepare_files(config['directory'], config['game'])
@@ -99,13 +99,14 @@ def run_koth(config, report):
         transport = 'relay'
     body = {'address': config['address'], 'port': 47400, 'game': config['game'], 'delay': 3,
             'state_tag': file_tag(state), 'symbols_tag': file_tag(symbols), 'available': False,
-            'transport': transport, 'hybrid': True, 'spectators_enabled': True}
+            'transport': transport, 'hybrid': True, 'spectators_enabled': config.get('spectators', True)}
     url, ticket = config['url'], config['koth_ticket']
     future = None
     active = blocked = None
     retry_after = 0
     registered = prepared = False
     last_sync = time.monotonic()
+    notified = None
     with TemporaryDirectory(dir=config['directory'], prefix='koth-') as temp, ThreadPoolExecutor(max_workers=1) as worker:
         round_stop = Path(temp) / 'stop'
         room_file = round_stop.with_name('room.json')
@@ -139,9 +140,19 @@ def run_koth(config, report):
                 else:
                     registered = True
                     last_sync = time.monotonic()
+                    event = snapshot.get('event') or {}
+                    if event.get('id') and event['id'] == config.get('koth_event_id'):
+                        board = {key: event[key] for key in ('id', 'name', 'status', 'target_points',
+                                 'max_participants', 'prize_points', 'casual') if key in event}
+                        board['current_match'] = bool(event.get('current_match'))
+                        board['queue'] = [dict(name=p['name'], points=p['points'])
+                                          for p in event.get('queue', snapshot.get('queue', []))]
+                        config['koth_board'] = board
                     if snapshot['status'] == 'finished':
                         return 0
                     role = snapshot.get('role')
+                    if config.get('observing') and role in ('host', 'guest'):
+                        raise HillError('El servidor no confirmó el modo espectador.')
                     selected_transport = snapshot.get('transport')
                     identity = (snapshot.get('round_id'), role,
                                 snapshot.get('session_epoch') or snapshot.get('stream_id'), selected_transport)
@@ -160,6 +171,9 @@ def run_koth(config, report):
                         room_file.unlink(missing_ok=True)
                         active = identity
                         config.pop('koth_path', None)
+                        if notify and role in ('host', 'guest') and identity[:2] != notified:
+                            notified = identity[:2]
+                            notify(f"Tu turno · {config['event_name']} · {ROLES[role]}")
                         future = worker.submit(play_round, config, snapshot, state, symbols, round_stop)
                     role_label = tr(ROLES.get(role, 'En espera'))
                     detail = (tr('Esperando que Django actualice la ronda.') if blocked and role != 'spectator'

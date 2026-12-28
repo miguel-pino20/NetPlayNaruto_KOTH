@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Narutimate Online · Comparación local</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0a0d14;color:#eef3fb;font:16px system-ui}
+main{max-width:1680px;margin:auto;padding:2vw}
+h1{font-size:clamp(20px,2.2vw,34px);margin:.4em 0}
+p{color:#a6b6cc;line-height:1.5}
+nav,section{display:flex;gap:.7rem;align-items:center;flex-wrap:wrap}
+nav{margin:1.5rem 0}
+button,select{padding:.7em 1em;border-radius:8px;border:1px solid #45556c;background:#192639;color:inherit;font:inherit;cursor:pointer}
+button:hover,button:focus-visible,select:focus-visible{border-color:#ff8a35}
+button[aria-pressed=true]{background:#ff8a35;color:#121a27}
+figure{flex:1 1 360px;margin:0;min-width:0}
+figcaption{margin-bottom:.6rem;color:#ffb56c;font-weight:600}
+img{display:block;width:100%;border-radius:6px}
+[hidden]{display:none}
+</style>
+<main>
+<h1>Narutimate Online · Comparación local</h1>
+<p>Capturas del launcher de Linux y de la interfaz móvil ejecutada en Linux. Datos simulados. Elige una vista o abre una imagen para verla a tamaño original.</p>
+<nav aria-label="Vista">
+<button id="prev" aria-label="Anterior">◀</button>
+<select id="screen" aria-label="Pantalla"></select>
+<button id="next" aria-label="Siguiente">▶</button>
+<button data-show="both" aria-pressed="true">Lado a lado</button>
+<button data-show="pc" aria-pressed="false">PC</button>
+<button data-show="android" aria-pressed="false">Android</button>
+</nav>
+<section>
+<figure id="pc"><figcaption>PC · 1920 × 852</figcaption><a><img alt="Referencia de PC"></a></figure>
+<figure id="android"><figcaption>Android · 2436 × 1080</figcaption><a><img alt="Vista móvil local"></a></figure>
+</section>
+<p id="note"></p>
+</main>
+<script>
+const menu=['Combate libre','Camino Ninja','Monte Myōboku','Torneos','Misiones','Colección','Tienda','Inventario','Juegos'];
+const picker=document.querySelector('select');
+for(const [key,name,items] of [['accordion','Acordeón',menu],['storm','Storm',menu],
+ ['battle','Combate libre',['Comunidad','Conexión','Juego','Acciones','Salas']],
+ ['profile','Perfil y comunidad',['Perfil propio','Editor','Historial','Visitante','Jugador','Elegir juego','Invitación']],
+ ['options','Opciones y partida',['Opciones','Cuenta','Ayuda','PINE','Gestión de NAT','Preparación','Partida','Espectador']],
+ ['collection','Misiones y Colección',['Misiones','Juegos','Tienda','Confirmación','Inventario']],
+ ['events','Monte Myōboku y Torneos',['Eventos','Turnos y puntos','Torneos','Cuadro']],
+ ['ranked','Camino Ninja',['Temporada','Clasificación','Alineación','Buscar rival','Partida encontrada','Resultado FT3']]]){
+ const group=document.createElement('optgroup');
+ group.label=name;
+ items.forEach((text,i)=>group.append(new Option(name+' · '+text,key+'-'+i)));
+ picker.append(group);
+}
+function render(){
+ for(const fig of document.querySelectorAll('figure')){
+  const url=picker.value+'-'+fig.id+'.png';
+  fig.querySelector('a').href=url;
+  fig.querySelector('img').src=url;
+ }
+ document.querySelector('#note').textContent=picker.value.startsWith('options')
+ ? 'Diálogos de PC centrados para comparar. Android integra la cuenta y la red en Ajustes y usa ARMSX2.'
+ : picker.value.startsWith('collection')
+ ? 'Catálogo simulado, sin compras. Android añade el estado de cada juego para el slot 1 de ARMSX2.'
+ : picker.value.startsWith('events')
+ ? 'Eventos simulados de UN6. PC integra el cuadro en Torneos. Android permite ampliarlo.'
+ : picker.value.startsWith('ranked')
+ ? 'Datos locales de UN6. Tanto la oferta como el resultado son simulados. Sin búsquedas ni premios reales.'
+ : picker.value.startsWith('profile')
+ ? 'Cuenta y rival simulados. Android permite ajustar el encuadre por tacto y aplazar una invitación.'
+ : picker.value.startsWith('battle')
+ ? 'Tres jugadores simulados. En Salas se muestran cinco partidas P2P de UN6. Android conserva los accesos a ARMSX2 y a Conexión avanzada.'
+ : 'Inicio como invitado con indicaciones de teclado para comparar ambos diseños. Cada opción muestra su estado de selección en el menú.';
+}
+function move(n){
+ picker.selectedIndex=(picker.selectedIndex+n+picker.length)%picker.length;
+ render();
+}
+picker.onchange=render;
+document.querySelector('#prev').onclick=()=>move(-1);
+document.querySelector('#next').onclick=()=>move(1);
+for(const button of document.querySelectorAll('[data-show]')){
+ button.onclick=()=>{
+  for(const b of document.querySelectorAll('[data-show]')) b.setAttribute('aria-pressed',String(b===button));
+  for(const fig of document.querySelectorAll('figure')) fig.hidden=!['both',fig.id].includes(button.dataset.show);
+ };
+}
+render();
+</script>
+</html>

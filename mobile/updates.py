@@ -1,7 +1,6 @@
 """GitHub downloads share PC verification; installation belongs to Android."""
 from pathlib import Path
 import os
-import socket
 import tempfile
 import threading
 import time
@@ -13,29 +12,24 @@ else:
     from mobile_locale import tr
 
 
-def emulator_closed_for_update(state, fallback_port, *, now=None):
-    """Whether the Android service can be stopped to install an update."""
-    phase = state.get('phase')
-    # The emulator can keep PINE open after Netplay has finished the session.
-    if phase in ('stopped', 'error'):
-        return True
+def session_starting(state, now=None):
     updated = state.get('time')
     now = time.time() if now is None else now
-    age = now - updated if isinstance(updated, (int, float)) else None
-    if phase == 'playing' and (age is None or age < 12):
+    return state.get('phase') == 'starting' and isinstance(updated, (int, float)) and now - updated < 4
+
+
+def session_blocks_install(state, service_running, *, now=None):
+    """The launcher service owns matches. ARMSX2 can stay open independently."""
+    phase = state.get('phase')
+    if phase in ('stopped', 'error'):
         return False
-    if phase == 'starting' and (age is None or age < 4):
-        return False
-    try:
-        port = int(state.get('pine_slot', fallback_port))
-        if not 1 <= port <= 65535:
-            return False
-        with socket.create_connection(('127.0.0.1', port), timeout=.25):
-            return False
-    except ConnectionRefusedError:
+    if service_running or session_starting(state, now):
         return True
-    except (OSError, TypeError, ValueError):
-        return False
+    # Allow for a transient gap in Android's running-service list.
+    updated = state.get('time')
+    now = time.time() if now is None else now
+    return (phase in ('preparing', 'waiting', 'playing', 'stopping')
+            and isinstance(updated, (int, float)) and now - updated < 12)
 
 
 def download_update(directory, release):
@@ -48,9 +42,11 @@ def download_update(directory, release):
     folder = Path(directory) / 'updates'
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder) as temporary:
-        payload, _ = download_release(release, Path(temporary), 'android', lambda *_: None, threading.Event())
         target = folder / 'latest.apk'
-        os.replace(payload, target)
+        payload, _ = download_release(release, Path(temporary), 'android', lambda *_: None,
+                                      threading.Event(), cached=target)
+        if payload != target:
+            os.replace(payload, target)
     return target
 
 

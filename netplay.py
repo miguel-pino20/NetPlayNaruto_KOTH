@@ -1132,9 +1132,11 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
             return 1
     tag = state_tag(args.state) if args.state else '00' * 8
     trial = None
-    if os.environ.get('UN6_TRIAL_DIR'):
+    android_trial = getattr(args, 'android_trial', None)
+    trial_dir = android_trial or os.environ.get('UN6_TRIAL_DIR')
+    if trial_dir:
         from un6_trial import Recorder, keep_route
-        trial = Recorder(os.environ['UN6_TRIAL_DIR'], pine, tag, symbols_tag(args.symbols))
+        trial = Recorder(trial_dir, pine, tag, symbols_tag(args.symbols))
     apply_config(args, core, tag)
     if trial:
         from un6_selection import PreparedCore, prepare_fight, validate_plan
@@ -1386,14 +1388,18 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
                         if replay is not None:
                             replay.close()
                             replay = node.replay = None
-                        target = os.path.join(args.state_dir, f'{pine.game_id().strip()} (688C83D6).09.p2s')
-                        if state_tag(target) != tag:
-                            raise ValueError('UN6: estado de la ranura 9 modificado')
+                        if android_trial:
+                            if state_tag(args.state) != tag or symbols_tag(args.symbols) != trial.progress['symbols']:
+                                raise ValueError('UN6: archivos de la serie modificados')
+                        else:
+                            target = os.path.join(args.state_dir, f'{pine.game_id().strip()} (688C83D6).09.p2s')
+                            if state_tag(target) != tag:
+                                raise ValueError('UN6: estado de la ranura 9 modificado')
                         node._release_hold()
                         with keep_route(node):
                             trial, core = trial.reload(core.core, pine, tag, fight,
                                                        lambda c: apply_config(args, c, tag),
-                                                       lambda: stop_requested(args))
+                                                       lambda: stop_requested(args), android=bool(android_trial))
                         if not wait_for_selection(trial):
                             return 1
                         nonce = node.session.to_bytes(4, 'little') + bytes([trial.epoch])
@@ -1646,7 +1652,7 @@ def play_connected(args, is_host, server_mode, pine, core, *, prepare_restart=No
     return 0
 
 
-def main(argv=None, *, prepare_fixture=None, prepare_restart=None, prepare_watch=None):
+def main(argv=None, *, prepare_fixture=None, prepare_restart=None, prepare_watch=None, android_trial=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--symbols', default='temp_build/build/symbols.json')
     ap.add_argument('--pine-slot', type=int, default=28011)
@@ -1768,6 +1774,7 @@ def main(argv=None, *, prepare_fixture=None, prepare_restart=None, prepare_watch
                            help='download the host match state and symbols.json when they differ from yours')
             q.add_argument('--bind-port', type=int, default=0, help='local UDP port (0 = any)')
     args = ap.parse_args(argv)
+    args.android_trial = android_trial
     if args.cmd == 'hill':
         import hill as hill_mode
         return hill_mode.command(args)

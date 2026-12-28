@@ -9,10 +9,10 @@ import time
 from urllib.request import Request, urlopen
 
 if __package__:
-    from .backend import validate_address
+    from .backend import state_slot, validate_address
     from .mobile_locale import tr
 else:
-    from backend import validate_address
+    from backend import state_slot, validate_address
     from mobile_locale import tr
 
 SERVER = 'https://un5netplay.duckdns.org'
@@ -36,6 +36,23 @@ def paths(directory, game):
 
 
 def prepare_files(directory, game, *, expected_state_tag=None):
+    from discord_auth import AccountError
+    from http.client import IncompleteRead
+    from urllib.error import HTTPError, URLError
+
+    try:
+        return _prepare_files(directory, game, expected_state_tag=expected_state_tag)
+    except (AccountError, URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
+        if isinstance(exc, (AccountError, HTTPError)):
+            if exc.code not in (0, 408, 502, 503, 504):
+                raise
+        elif isinstance(exc, URLError) and not isinstance(exc.reason, (TimeoutError, ConnectionError)):
+            raise
+    time.sleep(0.4)
+    return _prepare_files(directory, game, expected_state_tag=expected_state_tag)
+
+
+def _prepare_files(directory, game, *, expected_state_tag):
     from discord_auth import api_call, ssl_context
     from netlink import default_file
     state, symbols = paths(directory, game)
@@ -90,11 +107,20 @@ def zerotier_guest_state(game, host, announced_tag=None):
     return tag
 
 
+def supports_port_reservation(config):
+    if config.get('fixture') or config.get('ranked') or config.get('trial_dir'):
+        return False
+    role = config.get('role', 'host')
+    mode = config.get('transport')
+    return ((mode == 'p2p' and role in ('host', 'guest'))
+            or (mode == 'challenge' and role == 'host'))
+
+
 def session_arguments(config):
     from netlink import DEFAULT_SERVER, DEFAULT_API_URL
     state, symbols = paths(config['directory'], config['game'])
     transport = config.get('transport', 'direct')
-    if transport not in ('direct', 'server', 'p2p', 'private-test', 'ipv6'):
+    if transport not in ('direct', 'server', 'p2p', 'private-test', 'challenge', 'ipv6'):
         raise ValueError(tr('Modo de conexión desconocido.'))
     role = config.get('role', 'host')
     if role not in ('host', 'guest', 'watch'):
@@ -109,10 +135,20 @@ def session_arguments(config):
             role, '--state', str(state), '--delay', '3', '--auto-delay',
             '--nick', config.get('nick', 'Player1')]
     args += ['--port', '47400'] if role == 'host' else ['--bind-port', '0']
+    if config.get('nat_pmp') is True and supports_port_reservation(config):
+        args.append('--nat-pmp')
+    if config.get('trial_dir') and transport != 'challenge':
+        args += ['--session-epoch', config['session_epoch']]
     if transport == 'ipv6':
         import ipv6_link
         ipv6_link.parse(config['ipv6_invite'])
         return args + ['--server', '', '--ipv6']
+    if transport == 'challenge':
+        from netlink import test_code
+        if config.get('fixture'):
+            raise ValueError('El reto no admite cruces de torneo.')
+        args += ['--server', '', '--private-test', test_code(config['test_code'])]
+        return args + (['--no-announce', '--no-share-state'] if role == 'host' else [])
     if transport == 'private-test':
         from netlink import test_code
         if role != 'guest' or config.get('fixture'):
@@ -132,11 +168,13 @@ def session_arguments(config):
         args += ['--server', DEFAULT_SERVER, '--api-url', DEFAULT_API_URL]
         args.append({'p2p': '--p2p-auto', 'server': '--relay-only'}[transport])
         if role == 'host':
-            return args + ['--room-file', str(Path(config['directory']) / 'host-room.json')]
+            room = (Path(config['trial_dir']) / 'room.json' if config.get('trial_dir')
+                    else Path(config['directory']) / 'host-room.json')
+            return args + ['--room-file', str(room)]
         room = str(config.get('room_id', '')).strip()
         if not room or len(room) > 64 or not all(c.isalnum() or c in '-_' for c in room):
             raise ValueError(tr('Selecciona una sala válida del servidor.'))
-        return args + ['--room', room, '--fetch-state']
+        return args + ['--room', room] + ([] if config.get('trial_dir') else ['--fetch-state'])
     preference = config.get('fixture_transport', 'direct-only') if config.get('round_robin') and config.get('fixture') else 'direct-only'
     bind = validate_address(config['address']) if preference != 'relay' and config.get('address') else '0.0.0.0'
     args += ['--zerotier', '--bind-address', bind, '--server', '']
@@ -174,15 +212,15 @@ def ensure_controllers(client):
     return changed
 
 
-def wait_for_match(config, report):
+def wait_for_match(config, report, *, on_loaded=None):
     from core_link import PineCore, resolve_base
     from pine import Pine, PineError
     from netlink import UN6_ORIGINAL_STATE_TAG
+    slot = state_slot(config['game'], config.get('variant'))
     state, symbols = paths(config['directory'], config['game'])
     un6 = config['game'] == 'un6'
     if un6 and file_tag(state) != UN6_ORIGINAL_STATE_TAG:
         raise ValueError(tr('UN6 requiere el estado original.'))
-    slot = 1
     deadline = time.monotonic() + 90
     loaded, configured, last, last_report = False, False, '', 0.0
     while time.monotonic() < deadline and not Path(config['stop_file']).exists():
@@ -194,19 +232,29 @@ def wait_for_match(config, report):
                 raise ValueError(tr('Abre Naruto en ARMSX2.'))
             if client.game_crc() != GAMES[config['game']]:
                 raise ValueError(tr('El juego abierto no coincide con el seleccionado.'))
+            if Path(config['stop_file']).exists():
+                break
             if not configured:
                 ensure_controllers(client)
                 configured = True
             if not loaded:
                 # ARMSX2 displays slots starting at 1, while PINE starts at 0.
+                if Path(config['stop_file']).exists():
+                    break
+                report('preparing', tr('Cargando {game} desde el slot {slot} de ARMSX2…',
+                                       game=config['game'].upper(), slot=slot))
                 client.load_state(slot - 1)
                 loaded = True
+                if on_loaded:
+                    on_loaded()
                 time.sleep(1.5)
             base, _, _ = resolve_base(client, symbols)
             if not PineCore(base, pine=client, serial=None).frozen():
                 raise ValueError(tr('Falta el estado compartido preparado en el slot {slot} de ARMSX2.', slot=slot))
             if un6 and client.read(0xA19A34, 4) != 0x0C07FA84:
                 raise ValueError(tr('El estado de UN6 en el slot {slot} de ARMSX2 no coincide con el de esta partida.', slot=slot))
+            if Path(config['stop_file']).exists():
+                break
             return
         except (PineError, OSError, RuntimeError, ValueError, KeyError) as error:
             last = str(error)
@@ -253,7 +301,7 @@ def run_host(config, report):
             room = Api(DEFAULT_API_URL).get_room(config['room_id'])
             if room.get('tag') != file_tag(state):
                 raise ValueError(tr('La sala no usa el estado del juego seleccionado.'))
-    elif config.get('transport') not in ('private-test', 'ipv6'):
+    elif config.get('transport') not in ('private-test', 'challenge', 'ipv6'):
         from appdata import load_session
         token, _ = load_session()
         if config.get('fixture') and not token:
@@ -263,15 +311,21 @@ def run_host(config, report):
         else:
             os.environ.pop('UN5_SCOREBOARD_SESSION', None)
     # Android detection is built into Pine. No subprocess executable is required.
+    loaded = False
+
+    def mark_loaded():
+        nonlocal loaded
+        loaded = True
+
     def prepare():
-        wait_for_match(config, report)
+        wait_for_match(config, report, on_loaded=mark_loaded)
         report('preparing', tr('Estado, mandos y hook comprobados. Conectando…'))
         return True
 
     observing = config.get('role') == 'watch'
-    if not config.get('fixture') and not observing:
-        prepare()
     try:
+        if not config.get('fixture') and not observing:
+            prepare()
         if observing:
             os.environ['UN5_SPECTATOR_KEY'] = config['spectator_key']
             return netplay.main(argv, prepare_watch=prepare)
@@ -279,35 +333,44 @@ def run_host(config, report):
             os.environ['UN5_FIXTURE_LOGIN'] = token
         if config.get('fixture'):
             return netplay.main(argv, prepare_fixture=prepare)
+        if config.get('trial_dir'):
+            return netplay.main(argv, android_trial=config['trial_dir'])
         return netplay.main(argv, prepare_restart=prepare)
     finally:
         if observing:
             os.environ.pop('UN5_SPECTATOR_KEY', None)
         if config.get('fixture'):
             os.environ.pop('UN5_FIXTURE_LOGIN', None)
-        # The UI can freeze ARMSX2 while stopping. Retry release after the user
-        # returns, rather than leaving the game's NetPad barrier armed forever.
-        from core_link import PineCore, resolve_base
-        from pine import Pine, PineError
-        report('stopping', tr('Liberando controles. Mantén ARMSX2 visible…'))
-        deadline = time.monotonic() + 30
-        released = False
-        while time.monotonic() < deadline:
-            client = Pine(int(config['pine_slot']), timeout=2, transport='tcp')
-            try:
-                client.connect()
-                if client.game_crc() != GAMES[config['game']]:
-                    break
-                base, _, _ = resolve_base(client, symbols)
-                core = PineCore(base, pine=client, serial=None)
-                core.put('hold', 0)
-                core.stop()
-                released = True
+        if loaded:
+            release_controls(config, symbols, report)
+
+
+def release_controls(config, symbols, report):
+    # The UI can freeze ARMSX2 while stopping. Retry release after the user
+    # returns, rather than leaving the game's NetPad barrier armed forever.
+    from core_link import NP_MAGIC, PineCore, resolve_base
+    from pine import Pine, PineError
+    report('stopping', tr('Liberando controles. Mantén ARMSX2 visible…'))
+    deadline = time.monotonic() + 30
+    released = False
+    while time.monotonic() < deadline:
+        client = Pine(int(config['pine_slot']), timeout=2, transport='tcp')
+        try:
+            client.connect()
+            if client.game_crc() != GAMES[config['game']]:
                 break
-            except (PineError, OSError, RuntimeError, ValueError):
-                pass
-            finally:
-                client.close()
-            time.sleep(0.5)
-        if not released:
-            raise RuntimeError(tr('No se pudieron liberar los controles. Abre ARMSX2 y recarga un estado o reinicia el juego.'))
+            base, _, _ = resolve_base(client, symbols)
+            core = PineCore(base, pine=client, serial=None)
+            if core.get('magic') != NP_MAGIC:
+                break
+            core.put('hold', 0)
+            core.stop()
+            released = True
+            break
+        except (PineError, OSError, RuntimeError, ValueError):
+            pass
+        finally:
+            client.close()
+        time.sleep(0.5)
+    if not released:
+        raise RuntimeError(tr('No se pudieron liberar los controles. Abre ARMSX2 y recarga un estado o reinicia el juego.'))

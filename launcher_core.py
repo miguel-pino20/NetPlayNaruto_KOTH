@@ -168,6 +168,15 @@ class EmulatorSession:
         self.process = None
         self.lock = threading.Lock()
 
+    def exited(self):
+        if self.process is None:
+            return False
+        code = self.process.poll()
+        # Called only after PINE confirmed the game. A Windows bootstrapper
+        # may exit successfully and leave PCSX2 running. As with a reused
+        # instance, let Netplay's existing PINE connection track the game.
+        return code is not None and not (sys.platform == "win32" and code == 0)
+
     def attach(self, process):
         with self.lock:
             if not self.cancelled.is_set():
@@ -269,7 +278,8 @@ def ensure_pcsx2(cfg, game, cancelled, timeout=60, *, session=None):
                 if status == 0:
                     return game
         if process is not None and process.poll() is not None:
-            raise RuntimeError(tr("boot.exited", code=process.returncode))
+            if sys.platform != "win32" or process.returncode != 0:
+                raise RuntimeError(tr("boot.exited", code=process.returncode))
         if time.monotonic() >= deadline:
             raise RuntimeError(tr("boot.timeout", game=game.upper()))
         if cancelled.wait(.4):

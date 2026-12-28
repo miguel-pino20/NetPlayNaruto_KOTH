@@ -9,6 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from weakref import WeakKeyDictionary
 
+# python-for-android sets ANDROID_PRIVATE to Activity.getFilesDir() before
+# importing main. Shared clients import appdata and freeze its paths at import.
+if os.environ.get('ANDROID_PRIVATE'):
+    os.environ['XDG_CONFIG_HOME'] = os.environ['ANDROID_PRIVATE']
+
 os.environ.setdefault('KIVY_NO_ARGS', '1')
 # On desktop use the actual shared sources; packaging copies an explicit allowlist.
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,13 +44,15 @@ from kivy.graphics import Color, Rectangle, RoundedRectangle
 from kivy.uix.spinner import Spinner
 from kivy.uix.switch import Switch
 from kivy.utils import platform
+from navigation import Navigation
+from koth_menu import KothMenu
+from tournament_menu import TournamentMenu
 from mobile_locale import HELP_GUIDES, LANGUAGES, set_language, tr
 from backend import (active_events, appearance_store, cache_appearance, configure_storage, discover_zerotier_rooms, event_match, history_portraits,
                      https_url, load_preferences, make_account, owned_appearance, pine_diagnostics,
                      resolve_zerotier_host, validate_address, zerotier_prefix)
 
-
-class MobileApp(App):
+class MobileApp(TournamentMenu, KothMenu, App):
     title = 'Naruto Netplay · ' + VERSION
     def build(self):
         configure_storage(self.user_data_dir)
@@ -67,6 +74,8 @@ class MobileApp(App):
         from appdata import DATA_DIR
         self.prefs_path = DATA_DIR / 'mobile.json'
         self.prefs = load_preferences(self.prefs_path)
+        from preflight import Preparation
+        self.preflight = Preparation(self)
         from koth_client import DEFAULT_URL
         saved_server = self.prefs.get('koth_url')
         try:
@@ -75,6 +84,8 @@ class MobileApp(App):
             self.koth_url = DEFAULT_URL
         self.language = set_language(self.prefs.get('language'))
         self.localized_widgets = WeakKeyDictionary()
+        # A pending UDP measurement must not block a poll or cancellation.
+        self.queue_worker = ThreadPoolExecutor(max_workers=2, thread_name_prefix='un6-queue')
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mobile-api')
         self.store_preview_worker = ThreadPoolExecutor(max_workers=3, thread_name_prefix='store-preview')
         self.busy = False
@@ -83,7 +94,9 @@ class MobileApp(App):
         self.pending_casual_source = None
         self.discord_verified = False
         self.host_timer = None
-        self.update_wait = None
+        self.update_running = False
+        self.verified_release = None
+        self.offer_update = False
         self.account = make_account('https://un5netplay.duckdns.org')
         self.inputs = {}
         self.host_ip = None
@@ -93,22 +106,48 @@ class MobileApp(App):
         shell = FloatLayout()
         self.backdrop = Image(fit_mode='cover')
         shell.add_widget(self.backdrop)
+        self.menu_art = Image(fit_mode='cover')
+        shell.add_widget(self.menu_art)
         with root.canvas.before:
-            Color(.045, .067, .12, .79)
+            tint = Color(.045, .067, .12, .79)
             shade = Rectangle()
         root.bind(pos=lambda _, value: setattr(shade, 'pos', value),
                   size=lambda _, value: setattr(shade, 'size', value))
         shell.add_widget(root)
 
         brand = BoxLayout(size_hint_y=None, height=dp(78), spacing=dp(8))
-        brand.add_widget(self.label('NARUTO NETPLAY', 78, 19))
-        self.button(brand, 'ARMSX2', self.open_emulator).size_hint_x = .45
+        self.back_button = self.button(brand, 'Atrás', lambda: self.navigation.action('back', 'touch'))
+        self.home_button = self.button(brand, 'Inicio', lambda: self.navigation.go_home())
+        for button in (self.back_button, self.home_button):
+            button.size_hint_x = None
+            button.width = dp(72)
+            button.font_size = dp(14)
+            button.background_color = (.12, .18, .28, .95)
+        brand_label = self.label('NARUTO NETPLAY', 78, 19)
+        from home import ART
+        logo = Image(source=str(ART / 'logo.png'), size_hint_x=None, width=0, opacity=0)
+        brand.add_widget(logo)
+        brand.add_widget(brand_label)
+        emulator_button = self.button(brand, 'ARMSX2', self.open_emulator)
+        emulator_button.size_hint_x = .45
         self.character_art = Image(fit_mode='contain', size_hint_x=.55)
         brand.add_widget(self.character_art)
+        account_name = self.label('', 44, 16)
+        account_name.halign = 'right'
+        brand.add_widget(account_name)
         root.add_widget(brand)
         tabs = self.sections = ScreenManager(transition=NoTransition())
         self.connection = self.page(tabs, 'settings')
-        self.label_in(self.connection, 'Ajustes', 24)
+        self.label_in(self.connection, 'Ajustes', 22, 36).bold = True
+        shortcuts = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(5))
+        self.connection.add_widget(shortcuts)
+        for title, target in (('Estilo del menú', lambda: self.hub.style),
+                              ('Idioma', lambda: language),
+                              ('ZeroTier', lambda: self.inputs['zt_address']),
+                              ('Gestión de NAT', lambda: self.nat_button),
+                              ('ARMSX2', lambda: self.inputs['pine_slot'])):
+            self.button(shortcuts, title, lambda get=target: self.focus_setting(get())).font_size = dp(13)
+        self.button(shortcuts, 'Ayuda', lambda: self.hub.go('help')).font_size = dp(13)
         self.label_in(self.connection, 'Cuenta Discord', 20, 36)
         self.account_label = self.label_in(self.connection, 'Sin sesión verificada', 17, 42)
         self.login_button = self.button(self.connection, 'Iniciar sesión con Discord', self.login)
@@ -131,6 +170,9 @@ class MobileApp(App):
             'Sin personaje': '', 'Naruto Uzumaki': 'naruto', 'Sasuke Uchiha': 'sasuke',
             'Kakashi Hatake': 'kakashi',
         }, 'sasuke')
+        self.banner_art = Image(fit_mode='contain', size_hint_x=0, opacity=0)
+        brand.add_widget(self.banner_art)
+        self.banner_picker = self.appearance_picker(self.connection, 'Banner', 'banner', {'Sin banner': ''}, '')
         tabs.get_screen('settings').bind(on_enter=lambda *_: self.open_collection())
         self.available_release = None
         row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
@@ -142,7 +184,7 @@ class MobileApp(App):
         version = self.label_in(self.connection, '', 16, 36)
         self.set_text(version, 'Versión {version}', version=VERSION)
         self.update_label = self.label_in(self.connection, 'Actualizaciones de GitHub', 14, 70)
-        self.button(self.connection, 'Buscar actualizaciones', self.check_updates)
+        self.update_check_button = self.button(self.connection, 'Buscar actualizaciones', self.check_updates)
         self.update_download_button = self.button(self.connection, 'Descargar actualización', self.download_update)
         self.update_download_button.disabled = True
         self.update_install_button = self.button(self.connection, 'Instalar actualización', self.install_update)
@@ -150,16 +192,28 @@ class MobileApp(App):
         self.label_in(self.connection, 'ARMSX2 local', 20)
         self.field(self.connection, 'pine_slot', 'Puerto PINE', '28011', numeric=True)
         self.button(self.connection, 'Probar PINE (solo lectura)', self.test_pine)
+        self.preflight.settings(self.connection)
         self.label_in(self.connection, 'Estado compartido para ARMSX2', 17, 42)
         self.export_game = Spinner(text=self.prefs.get('game', 'un6'), values=('un5', 'un6'),
                                    size_hint_y=None, height=dp(48))
         self.connection.add_widget(self.export_game)
+        self.diagnostic_button = self.button(self.connection, 'Diagnóstico y reparación', self.diagnose)
+        self.setup_button = self.button(self.connection, 'Preparar ARMSX2',
+                                        lambda: self.preflight.setup(self.export_game.text))
         self.button(self.connection, 'Descargar estado en Descargas', self.export_state)
         self.label_in(self.connection, 'Se guarda en Descargas/NarutoNetplay. '
                       'Debes pasarlo a ARMSX2 por tu cuenta.', 14, 80)
-        self.label_in(self.connection, 'Para ZeroTier, instala el estado original de UN6 en el slot 1 de ARMSX2.', 14, 78)
+
         self.label_in(self.connection, 'Gestión de NAT', 20, 36)
-        self.button(self.connection, 'Comprobar NAT', self.check_nat)
+        self.nat_button = self.button(self.connection, 'Comprobar NAT', self.check_nat)
+        from i18n import tr as shared_text
+        reservation = BoxLayout(size_hint_y=None, spacing=dp(8))
+        self.connection.add_widget(reservation)
+        self.reserve_hint = self.wrapped_label(reservation, shared_text('nat.reserve'))
+        self.reserve_port = Switch(active=False, size_hint_x=None, width=dp(88))
+        reservation.add_widget(self.reserve_port)
+        reservation.height = dp(64)
+        self.reserve_hint.bind(height=lambda _, h: setattr(reservation, 'height', max(dp(56), h)))
         self.nat_result = Label(size_hint_y=None, font_size=dp(14), halign='left')
         self.connection.add_widget(self.nat_result)
         self.set_text(self.nat_result, 'Prueba UDP antes de jugar. Ambos deben elegir P2P.')
@@ -173,7 +227,8 @@ class MobileApp(App):
         tabs.add_widget(play)
         play_layout = BoxLayout(orientation='vertical', spacing=dp(6))
         play.add_widget(play_layout)
-        play_layout.add_widget(self.label('Partida en línea', 40, 24))
+        heading = self.label('Partida en línea', 40, 24)
+        play_layout.add_widget(heading)
         roles = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(6))
         self.match_roles = ScreenManager(transition=NoTransition())
         for key, label in (('host', 'Host P1'), ('guest', 'Cliente P2'), ('watch', 'Espectador')):
@@ -197,9 +252,10 @@ class MobileApp(App):
         self.update_host_button(self.host_transport, self.host_transport.text)
         spectator_row = BoxLayout(size_hint_y=None, height=dp(42))
         spectator_row.add_widget(self.label('Permitir espectadores', 42, 14))
-        self.pvp_spectator_switch = Switch(active=True, size_hint_x=.3)
+        self.pvp_spectator_switch = Switch(active=bool(self.prefs.get('spectators', True)), size_hint_x=.3)
         spectator_row.add_widget(self.pvp_spectator_switch)
         host.add_widget(spectator_row)
+        self.pvp_spectator_switch.bind(active=lambda *_: self.persist())
         self.pvp_copy_button = self.button(host, 'Copiar código de espectador', self.copy_pvp_invite)
         self.pvp_copy_button.disabled = True
         self.restart_popup = None
@@ -236,6 +292,13 @@ class MobileApp(App):
         self.button(self.direct_box, 'Descargar estado del anfitrión', self.export_zerotier_guest_state)
         self.server_box = BoxLayout(orientation='vertical', spacing=dp(10), size_hint_y=None)
         self.server_box.bind(minimum_height=self.server_box.setter('height'))
+        guest_row = BoxLayout(size_hint_y=None, height=dp(42))
+        guest_row.add_widget(self.label('Permitir espectadores', 42, 14))
+        self.guest_spectators = Switch(active=self.pvp_spectator_switch.active, size_hint_x=.3)
+        self.guest_spectators.bind(active=self.pvp_spectator_switch.setter('active'))
+        self.pvp_spectator_switch.bind(active=self.guest_spectators.setter('active'))
+        guest_row.add_widget(self.guest_spectators)
+        self.server_box.add_widget(guest_row)
         self.button(self.server_box, 'Actualizar salas UN5', self.refresh_rooms)
         self.selected_room_id = ''
         self.selected_pvp_room = None
@@ -261,6 +324,7 @@ class MobileApp(App):
         self.button(self.test_box, 'Prueba P2P sin Discord',
                     lambda: self.start_session('guest', private_code=self.test_code.text))
         self.client_transport.bind(text=self.on_transport_change)
+        self.client_game.bind(text=self.change_client_game)
         self.on_transport_change(self.client_transport, self.client_transport.text)
         self.button(self.server_box, 'Observar sala seleccionada', self.watch_selected_relay_room)
         self.restart_buttons['guest'] = self.button(client, 'Solicitar reinicio', self.request_pvp_restart)
@@ -277,9 +341,14 @@ class MobileApp(App):
                                         size_hint_y=None, height=dp(48))
         self.set_text(self.pvp_watch_address, 'IPv4 del anfitrión', property_name='hint_text')
         self.set_text(self.pvp_watch_code, 'Código de espectador', property_name='hint_text')
-        watch.add_widget(self.pvp_watch_address)
-        watch.add_widget(self.pvp_watch_code)
-        self.button(watch, 'Observar partida', self.watch_pvp)
+        for field in (self.host_ip, self.ipv6_invite, self.test_code, self.pvp_watch_address,
+                      self.pvp_watch_code, *self.inputs.values()):
+            field.pad_edit = lambda w=field: self.hill_keyboard(w, w.input_filter == 'int')
+        invitation = BoxLayout(size_hint_y=None, spacing=dp(6))
+        invitation.add_widget(self.pvp_watch_address)
+        invitation.add_widget(self.pvp_watch_code)
+        watch.add_widget(invitation)
+        watch_button = self.button(invitation, 'Observar partida', self.watch_pvp)
         self.button(watch, 'Desconectar', self.stop_host)
         self.button(watch, 'Volver a ARMSX2', self.open_emulator)
         self.pvp_watch_status = self.label_in(watch, 'Sin conexión.', 14, 150)
@@ -290,8 +359,15 @@ class MobileApp(App):
         self.koth_events = []
         saved_koth_game = self.prefs.get('koth_game')
         self.koth_default_game = saved_koth_game if saved_koth_game in ('un5', 'un6') else self.game.text
-        self.button(koth, 'Actualizar eventos', self.list_events)
-        self.koth_create = self.button(koth, 'Crear evento casual', self.create_casual)
+        self.koth_admin = False
+        self.board_popup = None
+        row = self.hill_row(koth)
+        self.koth_games = {g: self.button(row, g.upper(), lambda game=g: self.hill_game(game))
+                           for g in ('un5', 'un6')}
+        row = self.hill_row(koth)
+        self.button(row, 'Buscar eventos', self.list_events)
+        self.koth_create = self.button(row, 'Crear evento casual', self.create_casual)
+        self.button(row, 'Código personal', self.hill_code)
         self.koth_owner_scope = None
         self.koth_owned = set()
         self.koth_choices = {}
@@ -299,7 +375,7 @@ class MobileApp(App):
         self.koth_selected_id = None
         self.koth_events_box = BoxLayout(orientation='vertical', spacing=dp(6), size_hint_y=None)
         self.koth_events_box.bind(minimum_height=self.koth_events_box.setter('height'))
-        self.label_in(self.koth_events_box, 'Pulsa Actualizar eventos para buscar eventos KOTH.', 14, 50)
+        self.label_in(self.koth_events_box, 'Pulsa Buscar eventos para consultar la lista.', 14, 50)
         koth.add_widget(self.koth_events_box)
         self.koth_match_label = self.label_in(koth, '', 14, 36)
         self.label_in(koth, 'Red del combate', 14, 40)
@@ -308,28 +384,32 @@ class MobileApp(App):
         label = next((name for name, key in self.koth_modes.items() if key == selected), next(iter(self.koth_modes)))
         self.koth_network = Spinner(text=label, values=tuple(self.koth_modes), size_hint_y=None, height=dp(48))
         koth.add_widget(self.koth_network)
-        self.koth_start = self.button(koth, 'Iniciar evento casual', self.start_casual)
-        self.koth_export = self.button(koth, 'Descargar estado del evento', self.export_koth_state)
-        self.koth_join = self.button(koth, 'Inscribirme y conectar', self.join_koth)
-        self.button(koth, 'Volver a ARMSX2', self.open_emulator)
-        self.button(koth, 'Desconectar de KOTH', self.stop_koth)
+        row = self.hill_row(koth)
+        self.koth_join = self.button(row, 'Inscribirme y conectar', self.hill_player)
+        self.koth_watch = self.button(row, 'Observar evento', lambda: self.join_koth(observe=True))
+        self.koth_board = self.button(row, 'Turnos y puntos', self.show_hill_board)
+        row = self.hill_row(koth)
+        self.koth_start = self.button(row, 'Iniciar evento', self.start_casual)
+        self.koth_finish = self.button(row, 'Finalizar evento', lambda: self.hill_action('finish'))
+        self.koth_leave = self.button(row, 'Salir del evento', lambda: self.hill_action('leave'))
+        row = self.hill_row(koth)
+        self.koth_export = self.button(row, 'Descargar estado del evento', self.export_koth_state)
+        self.button(row, 'Volver a ARMSX2', self.open_emulator)
+        self.button(row, 'Desconectar de KOTH', self.stop_koth)
         self.koth_status = self.label_in(koth, 'KOTH desconectado.', 14, 110)
         self.koth_info = self.label_in(koth, '', 14, 92)
         self.refresh_koth_entry()
         tournaments = self.page(tabs, 'tournaments')
-        self.tournament_category = self.event_categories(tournaments, 'official', self.render_tournaments)
-        self.tournament_catalog = []
-        self.button(tournaments, 'Actualizar torneos', self.open_tournaments)
-        self.tournament_events = self.tournament_column(tournaments)
-        self.tournament_details = self.tournament_column(tournaments)
-        self.tournament_id = None
-        self.button(tournaments, 'Detener partida', self.stop_host)
-        self.button(tournaments, 'Volver a ARMSX2', self.open_emulator)
-        self.tournament_status = self.label_in(tournaments, 'Sin conexión.', 14, 110)
+        self.tournament_controls(tournaments)
         history = self.page(tabs, 'history')
-        self.label_in(history, 'Historial de peleas', 24)
-        self.button(history, 'Actualizar historial', lambda: self.load_history(1))
-        self.history_rows = self.tournament_column(history)
+        history_header = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(6))
+        history.add_widget(history_header)
+        self.history_title = self.label_in(history_header, 'Historial de peleas', 17)
+        self.button(history_header, 'Actualizar historial', lambda: self.load_history(self.history_page))
+        self.history_rows = GridLayout(cols=1, spacing=dp(8), size_hint_y=None)
+        self.history_rows.bind(minimum_height=self.history_rows.setter('height'),
+                               width=lambda grid, width: setattr(grid, 'cols', 2 if width >= dp(960) else 1))
+        history.add_widget(self.history_rows)
         history_nav = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(6))
         self.history_page = 1
         self.history_previous = self.button(history_nav, 'Anterior', lambda: self.load_history(self.history_page - 1))
@@ -341,26 +421,29 @@ class MobileApp(App):
         help_page = self.page(tabs, 'help')
         self.label_in(help_page, 'Ayuda', 24)
         for title, steps in HELP_GUIDES:
-            guide = self.rounded_panel((.09, .14, .23, .98), padding=12)
-            self.wrapped_label(guide, title, size=17, bold=True)
-            for number, step in enumerate(steps, 1):
-                label = self.wrapped_label(guide, '')
-                self.set_text(label, step, number=number)
-            help_page.add_widget(guide)
+            self.button(help_page, title, lambda t=title, lines=steps: self.open_guide(t, lines))
         self.label_in(help_page, 'Cuenta Discord', 20, 36)
         self.label_in(help_page, 'El inicio de sesión abre el navegador. Vuelve a Netplay cuando termines.', 14, 68)
         self.button(help_page, 'Abrir cuenta Discord en Ajustes', self.open_account_settings)
         store = self.page(tabs, 'store')
-        self.label_in(store, 'Tienda', 24)
-        self.button(store, 'Volver a Ajustes', self.open_account_settings)
+        self.store_title = self.label_in(store, 'Tienda', 20, 36)
+        self.store_context = None
+        self.store_buttons = []
         category = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(6))
-        self.button(category, 'Fondos', lambda: self.load_store('background'))
-        self.button(category, 'Personajes', lambda: self.load_store('character'))
+        self.store_category = 'background'
+        self.store_categories = {
+            key: self.button(category, title, lambda k=key: self.load_store(k))
+            for key, title in [('background', 'Fondos'), ('character', 'Personajes'), ('banner', 'Banners')]
+        }
         store.add_widget(category)
         self.store_balance = self.label_in(store, '', 16, 40)
         self.store_search = TextInput(multiline=False, size_hint_y=None, height=dp(48), font_size=dp(16))
         self.set_text(self.store_search, 'Buscar por nombre', property_name='hint_text')
-        store.add_widget(self.store_search)
+        search = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(6))
+        search.add_widget(self.store_search)
+        self.button(search, 'Escribir', lambda: self.hill_keyboard(self.store_search, False)).size_hint_x = .4
+        self.button(search, 'Limpiar', lambda: setattr(self.store_search, 'text', '')).size_hint_x = .4
+        store.add_widget(search)
         self.store_rows = self.tournament_column(store)
         self.store_data = None
         self.store_previews = []
@@ -371,25 +454,83 @@ class MobileApp(App):
         self.store_search.bind(text=self.refresh_store_cards)
         self.store_scroll.bind(scroll_y=self.refresh_store_previews, size=self.refresh_store_previews)
         tabs.get_screen('store').bind(on_enter=self.refresh_store_previews)
-        tabs.current = 'play'
+        from hub import Hub
+        self.owned_only = False
+        assets = ROOT / 'assets' if (ROOT / 'pine.py').is_file() else Path(__file__).with_name('assets')
+        self.hub = Hub(self, tabs, assets, host)
+        tabs.current = 'home'
         root.add_widget(tabs)
-        self.status = Label(size_hint_y=None, height=dp(56), font_size=dp(13), halign='left', valign='middle')
+        self.status = Label(size_hint_y=None, height=dp(32), font_size=dp(13), halign='left', valign='middle')
         self.set_text(self.status, 'Listo. Activa PINE en ARMSX2 antes de probar.')
         status_scroll = ScrollView(size_hint_y=None, height=dp(56))
         self.status.bind(width=lambda widget, value: setattr(widget, 'text_size', (value, None)),
-                         texture_size=lambda widget, value: setattr(widget, 'height', max(dp(56), value[1])))
+                         texture_size=lambda widget, value: setattr(widget, 'height', max(status_scroll.height, value[1])))
+        self.status.bind(text=lambda *_: setattr(status_scroll, 'scroll_y', 1))
         status_scroll.add_widget(self.status)
         root.add_widget(status_scroll)
-        navigation = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(3))
-        for key, label in (('play', 'Partida'), ('koth', 'KOTH'), ('tournaments', 'Torneos'),
-                           ('history', 'Historial'), ('settings', 'Ajustes'), ('help', 'Ayuda')):
-            self.nav_button(navigation, tabs, key, label)
-        root.add_widget(navigation)
+        hints = Label(size_hint_y=None, height=0, font_size=dp(12))
+        hints.bind(text=lambda _, text: setattr(hints, 'height', dp(18) if text and tabs.current != 'home' else 0))
+        root.add_widget(hints)
+
+        def resize(*_):
+            home = tabs.current == 'home'
+            account_view = tabs.current in ('profile', 'visitor', 'history', 'editor', 'ranked', 'board', 'lineup', 'koth', 'tournaments',
+                                            'missions', 'collection', 'games', 'store', 'settings', 'help', 'play')
+            tint.rgba = (.039, .051, .078, .22) if home or account_view else (.045, .067, .12, .79)
+            self.set_text(brand_label, 'NARUTIMATE ONLINE' if account_view else 'NARUTO NETPLAY')
+            logo.opacity = account_name.opacity = int(account_view)
+            logo.width = dp(54) if account_view else 0
+            self.character_art.opacity = int(not account_view)
+            self.character_art.size_hint_x = None if account_view else .55
+            if account_view:
+                self.character_art.width = 0
+            account_name.size_hint_x = .6 if account_view else None
+            if not account_view:
+                account_name.width = 0
+            account_name.text = ((self.account.account or {}).get('nick') or '') if self.discord_verified else ''
+            emulator_button.size_hint_x = .22 if account_view else .45
+            emulator_button.size_hint_min_x = dp(84)
+            brand_label.shorten = account_name.shorten = True
+            compact = root.height < dp(520)
+            root.spacing = dp(2 if compact else 8)
+            brand.height = brand_label.height = emulator_button.height = dp(40 if compact else 78)
+            inline = compact and root.width >= dp(500)
+            invitation.orientation = 'horizontal' if inline else 'vertical'
+            invitation.height = dp(48 if inline else 156)
+            watch_button.size_hint_x = .75 if inline else 1
+            heading.height = dp(0 if compact else 40)
+            heading.opacity = 0 if compact else 1
+            roles.height = dp(40 if compact else 48)
+            status_scroll.height = dp(32 if compact else 56)
+            self.status.height = max(status_scroll.height, self.status.texture_size[1])
+            for button in (self.back_button, self.home_button):
+                button.height = 0 if home else brand.height
+            brand.spacing = dp(4 if compact else 8)
+            brand_label.font_size = dp(14 if compact else 19)
+            for button in roles.children:
+                button.height = roles.height
+
+            for part in (brand, status_scroll, hints):
+                part.opacity = 0 if home else 1
+                part.disabled = home
+                if home:
+                    part.height = 0
+            if home:
+                root.spacing = 0
+            elif hints.text:
+                hints.height = dp(18)
+
+        root.bind(size=resize)
+        tabs.bind(current=resize)
+        resize()
+        self.navigation = Navigation(root, tabs, hints, self.login_button)
+        self.navigation.home = self.hub.home
         if self.account.session:
             self.account.acct_restore()
             self.watch_account()
         self.watch_host()
-        Clock.schedule_interval(self.poll_p2p_rooms, 5)
+        self.room_generation = 0
+        self.room_timer = Clock.schedule_interval(self.poll_p2p_rooms, 5)
         if platform == 'android':
             Clock.schedule_once(lambda _: self.check_updates(automatic=True), 2)
         return shell
@@ -450,6 +591,19 @@ class MobileApp(App):
         scroll = ScrollView()
         content = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(10), padding=dp(8))
         content.bind(minimum_height=content.setter('height'))
+        if title in ('koth', 'tournaments', 'missions', 'collection', 'games', 'store',
+                     'settings', 'help', 'host', 'guest', 'watch'):
+            with content.canvas.before:
+                Color(.065, .095, .15, .91)
+                panel = Rectangle(pos=content.pos, size=content.size)
+
+            def resize_panel(widget, _):
+                panel.pos, panel.size = widget.pos, widget.size
+
+            content.bind(pos=resize_panel, size=resize_panel)
+            headings = {'koth': 'Monte Myōboku', 'tournaments': 'Torneos', 'collection': 'Colección'}
+            if title in headings:
+                self.wrapped_label(content, headings[title], size=20, bold=True)
         scroll.add_widget(content)
         tab.add_widget(scroll)
         tabs.add_widget(tab)
@@ -462,22 +616,44 @@ class MobileApp(App):
 
         def highlight(*_):
             selected = manager.current == key or (key == 'settings' and manager.current == 'store')
-            button.background_color = (.22, .39, .78, 1) if selected else (.10, .15, .25, 1)
+            if manager is self.match_roles:
+                self.highlight_event(button, selected)
+            else:
+                button.background_color = (.22, .39, .78, 1) if selected else (.10, .15, .25, 1)
 
         manager.bind(current=highlight)
         highlight()
+
+    def focus_setting(self, widget):
+        self.navigation.sync()
+        self.navigation.mark(widget)
+        scroll = self.connection.parent
+        overflow = self.connection.height - scroll.height
+        if overflow > 0:
+            scroll.scroll_y = max(0, min(1, (widget.center_y - self.connection.y - scroll.height / 2) / overflow))
+
+    def open_guide(self, title, steps):
+        from profile_view import detail
+        body = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(12))
+        body.bind(minimum_height=body.setter('height'))
+        for number, step in enumerate(steps, 1):
+            self.set_text(self.wrapped_label(body, '', size=15), step, number=number)
+        detail(self, tr(title), body)
 
     def open_account_settings(self):
         self.connection.parent.scroll_y = 1
         self.sections.current = 'settings'
 
-    def open_store(self):
+    def open_store(self, owned=False):
         if not self.appearance_owner():
-            self.say('Inicia sesión con Discord para abrir la tienda.')
+            self.open_account_settings()
             return
         if self.busy:
             self.say('Espera a que termine la consulta actual.')
             return
+        self.owned_only = owned
+        self.store_search.text = ''
+        self.set_text(self.store_title, 'Inventario' if owned else 'Tienda')
         self.sections.current = 'store'
         self.load_store('background')
 
@@ -486,6 +662,11 @@ class MobileApp(App):
         if not owner or self.busy:
             return
         self.store_data = None
+        self.store_category = preference
+        for key, button in self.store_categories.items():
+            self.highlight_event(button, key == preference)
+        self.store_context = owner, session
+        self.store_buttons = []
         self.store_previews.clear()
         self.store_rows.clear_widgets()
         self.set_text(self.store_balance, 'Consultando…')
@@ -493,13 +674,26 @@ class MobileApp(App):
         def show(data):
             if owner != self.appearance_owner() or session != self.account.session or self.sections.current != 'store':
                 return
+            if data is None:
+                self.set_text(self.store_balance, 'No se pudo cargar la tienda.')
+                self.button(self.store_rows, 'Actualizar tienda', lambda: self.load_store(preference))
+                return
             self.render_store(preference, data)
 
-        self.run_job(lambda: appearance_store(session, preference), show)
+        def fetch():
+            from discord_auth import AccountError
+            try:
+                return appearance_store(session, preference)
+            except (AccountError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                return None
+
+        self.run_job(fetch, show)
 
     def render_store(self, preference, data):
+        data = dict(data, items=[item for item in data['items'] if item['owned'] == self.owned_only])
         self.store_data = preference, data
         self.set_text(self.store_balance, 'Saldo: {points} puntos', points=data['balance'])
+        self.refresh_store_cards.cancel()
         self.render_store_cards()
 
     @staticmethod
@@ -511,6 +705,7 @@ class MobileApp(App):
             return
         preference, data = self.store_data
         self.store_rows.clear_widgets()
+        self.store_buttons = []
         self.store_previews = []
         self.store_scroll.scroll_y = 1
         self.button(self.store_rows, 'Actualizar tienda', lambda: self.load_store(preference))
@@ -541,7 +736,10 @@ class MobileApp(App):
             name = self.wrapped_label(card, item['name'], bold=True)
             name.max_lines = 2
             self.wrapped_label(card, cost, size=13, color=(.73, .79, .91, 1))
-            self.button(card, 'Ver artículo', lambda item=item: self.show_store_item(preference, item, data))
+            button = self.button(card, 'Ver artículo', lambda item=item: self.show_store_item(preference, item, data))
+            button.store_grid = self.store_buttons
+            button.store_id = item['id']
+            self.store_buttons.append(button)
         self.refresh_store_previews()
 
     def load_visible_store_previews(self, *_):
@@ -579,9 +777,14 @@ class MobileApp(App):
 
             future.add_done_callback(lambda _, done=finish: Clock.schedule_once(done))
 
+    def current_store(self, preference, data):
+        return (self.sections.current == 'store' and self.store_data is not None
+                and self.store_data[0] == preference and self.store_data[1] is data
+                and self.store_context == (self.appearance_owner(), self.account.session))
+
     def show_store_item(self, preference, item, data):
         owner, session = self.appearance_owner(), self.account.session
-        if not owner or self.busy:
+        if not owner or self.busy or not self.current_store(preference, data):
             return
 
         def fetch():
@@ -591,24 +794,42 @@ class MobileApp(App):
                 return None
 
         def show(path):
-            if owner != self.appearance_owner() or session != self.account.session or self.sections.current != 'store':
+            if not self.current_store(preference, data):
                 return
             content = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
-            dialog = Popup(title=item['name'], content=content, size_hint=(.92, None),
-                           height=dp(350 if path else 240))
+            dialog = Popup(title=item['name'], content=content, size_hint=(.92, .95),
+                           background='', background_color=(.07, .10, .16, 1),
+                           size_hint_max_y=dp(350 if path else 240))
             if path:
                 content.add_widget(Image(source=str(path), fit_mode='contain'))
-            if item['owned']:
-                self.button(content, 'Usar', lambda: (dialog.dismiss(), self.use_store_item(preference, item)))
+
+            def confirm():
+                if not dialog.parent:
+                    return
+                dialog.dismiss(animation=False)
+                if not self.current_store(preference, data) or self.busy:
+                    return
+                if owned:
+                    self.use_store_item(preference, item)
+                else:
+                    self.purchase_store_item(preference, item, data)
+
+            owned = item['owned']
+            if not owned and item['price'] <= data['balance']:
+                price = self.label_in(content, '', 14, 40)
+                self.set_text(price, 'Precio: {points} puntos', points=item['price'])
+                price.bold = True
+                price.color = (1, .65, .3, 1)
+            cancel = self.button(content, 'Cerrar', lambda: dialog.dismiss(animation=False))
+            content.pad_first = cancel
+            if owned:
+                self.button(content, 'Usar', confirm)
             elif item['price'] > data['balance']:
                 self.label_in(content, 'Puntos insuficientes.', 14, 40)
             else:
-                price = self.label_in(content, '', 14, 40)
-                self.set_text(price, 'Precio: {points} puntos', points=item['price'])
                 self.button(content, 'Confirmar compra' if item['price'] else 'Añadir a mi colección',
-                            lambda: (dialog.dismiss(), self.purchase_store_item(preference, item, data)))
-            self.button(content, 'Cerrar', dialog.dismiss)
-            dialog.open()
+                            confirm)
+            dialog.open(animation=False)
 
         self.run_job(fetch, show)
 
@@ -632,7 +853,8 @@ class MobileApp(App):
         from discord_auth import AccountError
 
         owner, session = self.appearance_owner(), self.account.session
-        if not owner:
+        if (not owner or self.busy or item['owned'] or self.owned_only
+                or not self.current_store(preference, data) or item['price'] > data['balance']):
             return
 
         def purchase():
@@ -650,8 +872,14 @@ class MobileApp(App):
                 return
             data['balance'], item['owned'] = result['balance'], True
             self.remember_store_item(preference, item)
-            if self.sections.current == 'store':
+            if self.current_store(preference, data):
+                index = next((i for i, b in enumerate(self.store_buttons) if b.store_id == item['id']), 0)
                 self.render_store(preference, data)
+                if self.navigation.hints.text:
+                    buttons = self.store_buttons
+                    target = buttons[min(index, len(buttons)-1)] if buttons else self.store_categories[preference]
+                    self.navigation.sync()
+                    self.navigation.mark(target)
             self.say('Artículo añadido a tu colección.')
 
         self.run_job(purchase, show)
@@ -688,6 +916,11 @@ class MobileApp(App):
 
     def apply_appearance(self, picker, label, path=None):
         picker.applied = picker.text = label
+        if picker.preference == 'banner':
+            self.banner_art.source = str(path) if path else ''
+            self.banner_art.size_hint_x = .9 if path else 0
+            self.banner_art.opacity = int(bool(path))
+            return
         image = self.backdrop if picker.preference == 'background' else self.character_art
         if path is None:
             selection = picker.local_choices[label]
@@ -736,6 +969,11 @@ class MobileApp(App):
         self.run_job(lambda: cache_appearance(self.user_data_dir, owner, preference, item, session), show)
 
     def reset_collection(self):
+        self.store_context = self.store_data = None
+        self.store_buttons = []
+        self.store_previews = []
+        self.store_rows.clear_widgets()
+        self.store_balance.text = ''
         self.collection_owner = None
         self.collection_loaded = False
         for picker in self.appearance_pickers.values():
@@ -793,6 +1031,7 @@ class MobileApp(App):
         self.run_job(fetch, show)
 
     def reset_history(self):
+        self.set_text(self.history_title, 'Historial de peleas')
         self.history_rows.clear_widgets()
         self.history_page = 1
         self.history_previous.disabled = self.history_next.disabled = True
@@ -816,26 +1055,53 @@ class MobileApp(App):
             return data, history_portraits(directory, data['fights'])
 
         def show(result):
-            if session != self.account.session or not self.discord_verified:
+            if (session != self.account.session or not self.discord_verified
+                    or self.sections.current != 'history' or language != self.language):
                 return
             data, portraits = result
+            self.set_text(self.history_title, 'Historial de peleas · {page} / {pages}', page=data['page'], pages=data['pages'])
             self.history_page = data['page']
             self.history_previous.disabled = self.history_page <= 1
             self.history_next.disabled = self.history_page >= data['pages']
             self.history_rows.clear_widgets()
             if not data['fights']:
                 self.label_in(self.history_rows, 'Todavía no hay peleas registradas.', 14, 60)
+            from profile_view import detail
+            first = None
             for fight in data['fights']:
-                self.history_rows.add_widget(self.history_card(fight, portraits))
+                stamp = datetime.fromisoformat(fight['date']).astimezone().strftime('%d/%m/%Y %H:%M')
+                score = fight.get('score')
+                result_text = f"  {score['p1']} – {score['p2']}" if score else ''
+                title = f"{fight['outcome']}{result_text}  ·  {stamp}"
+                tile = FloatLayout(size_hint_y=None)
+                self.history_rows.add_widget(tile)
+                card = self.history_card(fight, portraits)
+                tile.add_widget(card)
+                card.pos_hint = {'x': 0, 'y': 0}
+                card.bind(height=tile.setter('height'))
+                tile.height = card.height
+                button = self.button(tile, '', lambda f=fight, t=title: detail(
+                    self, t, self.history_card(f, portraits)))
+                button.size_hint = (1, 1)
+                button.background_color = (0, 0, 0, 0)
+                button.pos_hint = {'x': 0, 'y': 0}
+                button.history_grid = self.history_rows
+                first = first or button
             self.history_rows.parent.parent.scroll_y = 1
+            nav = self.navigation
+            if first and nav.hints.text and nav.scope() is self.sections.current_screen:
+                nav.sync()
+                nav.mark(first, scroll=False)
+                nav.menu.reset()
             self.say('Historial actualizado.')
 
         self.run_job(fetch, show)
 
     def history_card(self, fight, portraits):
-        card = self.rounded_panel((.09, .14, .23, .98), padding=10)
+        card = self.rounded_panel((.035, .06, .10, .98), padding=10)
         date = datetime.fromisoformat(fight['date']).astimezone().strftime('%d/%m/%Y %H:%M')
-        self.wrapped_label(card, f"{fight['outcome']} · {date}", size=16, bold=True)
+        self.wrapped_label(card, f"{fight['outcome']} · {date}", size=16, bold=True,
+                           color=(1, .65, .28, 1))
         self.wrapped_label(card, fight['event'] or 'Partida casual', color=(.73, .79, .91, 1))
         rival = self.wrapped_label(card, '')
         self.set_text(rival, 'Rival: {name}', name=fight['rival'] or '—')
@@ -846,7 +1112,7 @@ class MobileApp(App):
         for slot, player in enumerate(players, start=1):
             if slot == 2:
                 matchup.add_widget(Label(text='VS', font_size=dp(12), size_hint_x=None, width=dp(24)))
-            panel = self.rounded_panel((.14, .21, .34, 1), padding=6)
+            panel = self.rounded_panel((.075, .11, .17, 1), padding=6)
             panel.pos_hint = {'top': 1}
             matchup.add_widget(panel)
             panels.append(panel)
@@ -918,6 +1184,8 @@ class MobileApp(App):
     def say(self, message, **values):
         if not self.closed:
             self.set_text(self.status, str(message)[:1400], **values)
+            if self.sections.current == 'home' and message not in ('Consultando…', 'Consulta de actualizaciones completada.'):
+                self.hub.home.notify(self.status.text)
 
     def check_nat(self):
         import nat_check
@@ -955,9 +1223,12 @@ class MobileApp(App):
         write_json(self.prefs_path, self.prefs, private=True)
         for widget, (property_name, message, values) in list(self.localized_widgets.items()):
             setattr(widget, property_name, tr(message, **values))
+        from i18n import tr as shared_text
+        self.set_text(self.reserve_hint, shared_text('nat.reserve'))
+        self.preflight.labels()
+        self.navigation.update_hints()
         if getattr(self, 'nat_report', None):
             self.set_text(self.nat_result, self.nat_report.text(self.language))
-        self.update_export_options()
         self.refresh_host()
 
     def run_job(self, job, success):
@@ -984,10 +1255,14 @@ class MobileApp(App):
         self.prefs = {key: field.text.strip() for key, field in self.inputs.items()}
         self.prefs['language'] = self.language
         self.prefs['koth_url'] = self.koth_url
+        self.prefs['menu_style'] = self.hub.style.text.lower()
+        self.prefs['auto_armsx2'] = self.hub.auto
+        self.prefs['game_documents'] = self.preflight.documents
         self.prefs['game'] = self.game.text
         self.prefs['koth_game'] = self.koth_default_game
         self.prefs['koth_transport'] = self.koth_modes[self.koth_network.text]
         self.prefs['overlay'] = self.overlay.active
+        self.prefs['spectators'] = self.pvp_spectator_switch.active
         self.prefs['transport'] = self.transport_mode(self.host_transport)
         self.prefs['client_transport'] = self.transport_mode(self.client_transport)
         self.prefs['client_game'] = self.client_game.text
@@ -1009,142 +1284,105 @@ class MobileApp(App):
         except Exception as error:
             self.say(str(error))
 
+    def update_job(self, job, success, failure):
+        # Use the media pool so a large APK does not occupy the match/API worker.
+        self.update_running = True
+        self.update_check_button.disabled = True
+        self.update_download_button.disabled = self.update_install_button.disabled = True
+        future = self.store_preview_worker.submit(job)
+
+        def finish(_):
+            if self.closed:
+                return
+            self.update_running = False
+            self.update_check_button.disabled = False
+            try:
+                result = future.result()
+            except Exception as error:
+                self.set_text(self.update_label, failure, error=str(error))
+            else:
+                success(result)
+            if not self.update_running:
+                self.update_download_button.disabled = self.available_release is None
+                self.update_install_button.disabled = self.verified_release is None
+
+        future.add_done_callback(lambda _: Clock.schedule_once(finish))
+
     def check_updates(self, automatic=False):
-        if self.busy:
-            if automatic and not self.closed:
-                Clock.schedule_once(lambda _: self.check_updates(automatic=True), 10)
+        if self.closed or self.update_running:
             return
         from updater import find_update
-        def check():
-            try:
-                return find_update('android'), ''
-            except Exception as error:
-                return None, str(error)
         self.set_text(self.update_label, 'Buscando actualizaciones…')
-        def show(result):
-            release, error = result
-            if error:
-                self.set_text(self.update_label, 'No se pudo comprobar: {error}', error=error)
-                return
-            self.say('Consulta de actualizaciones completada.')
+
+        def show(release):
             self.available_release = release
-            self.update_download_button.disabled = release is None
+            if release != self.verified_release:
+                self.verified_release = None
+                self.offer_update = False
             self.set_text(self.update_label, 'Disponible: {version}' if release else
                           'No hay una actualización posterior a {version}',
                           version=release.version if release else VERSION)
             if release and automatic:
-                content = BoxLayout(orientation='vertical', spacing=dp(8), padding=dp(10))
-                prompt = self.label('', 70)
-                self.set_text(prompt, 'Nueva versión {version}. ¿Descargar APK?', version=release.version)
-                content.add_widget(prompt)
-                popup = Popup(content=content,
-                              size_hint=(0.92, None), height=dp(240))
-                self.set_text(popup, 'Actualización disponible', property_name='title')
-                def download():
-                    popup.dismiss()
-                    self.download_update()
-                self.button(content, 'Descargar', download)
-                self.button(content, 'Más tarde', popup.dismiss)
-                popup.open()
-        self.run_job(check, show)
+                self.download_update(automatic=True)
 
-    def update_allowed(self, retry):
-        from host import ACTIVE
-        from updates import emulator_closed_for_update
+        self.update_job(lambda: find_update('android'), show, 'No se pudo comprobar: {error}')
 
-        if self.update_wait or self.busy:
-            self.say('Espera a que termine la consulta actual.')
-            return False
-        path = Path(self.user_data_dir) / 'host-status.json'
-        state = load_preferences(path)
-        if not self.host_service_running():
-            if state.get('phase') in ACTIVE:
-                if self.host_is_starting(state):
-                    self.say('Netplay todavía está iniciando la partida.')
-                    return False
-                self.clear_stale_host_status(path)
-            return True
-        if not emulator_closed_for_update(state, self.inputs['pine_slot'].text):
-            self.say('Detén la partida antes de descargar o instalar una actualización.')
-            return False
-
-        (Path(self.user_data_dir) / 'host.stop').touch()
-        self.say('Cerrando el servicio de Netplay para actualizar…')
-        started = time.monotonic()
-        pid = state.get('pid')
-        stop_sent = False
-
-        def wait(_):
-            nonlocal stop_sent
-            if not self.host_service_running():
-                self.update_wait = None
-                self.clear_stale_host_status(path)
-                retry()
-                return False
-            age = time.monotonic() - started
-            current = load_preferences(path)
-            if age >= 4:
-                if current.get('pid') != pid or not emulator_closed_for_update(current, self.inputs['pine_slot'].text):
-                    self.update_wait = None
-                    self.say('Detén la partida antes de descargar o instalar una actualización.')
-                    return False
-                if not stop_sent:
-                    from jnius import autoclass
-                    activity = autoclass('org.kivy.android.PythonActivity').mActivity
-                    autoclass('org.un5.narutonetplay.ServiceHost').stop(activity)
-                    stop_sent = True
-            if age >= 12:
-                self.update_wait = None
-                self.say('El servicio de Netplay aún no se cerró. Intenta actualizar de nuevo.')
-                return False
-            return True
-
-        self.update_wait = Clock.schedule_interval(wait, .5)
-        return False
-
-    @staticmethod
-    def host_is_starting(state):
-        updated = state.get('time')
-        return state.get('phase') == 'starting' and isinstance(updated, (int, float)) and time.time() - updated < 4
-
-    def clear_stale_host_status(self, path):
-        from appdata import write_json
-        from host import ACTIVE
-
-        state = load_preferences(path)
-        if state.get('phase') in ACTIVE:
-            write_json(path, dict(state, phase='stopped', message=tr('Sesión finalizada.')), private=True)
-            self.refresh_host()
-
-    def download_update(self):
-        if not self.available_release:
-            return
-        if self.update_wait or self.busy:
-            self.say('Espera a que termine la consulta actual.')
+    def download_update(self, automatic=False):
+        if self.closed or self.update_running or not self.available_release:
             return
         from updates import download_update
         release = self.available_release
+        directory = self.user_data_dir
+        self.verified_release = None
+        self.offer_update = False
         self.set_text(self.update_label, 'Descargando {version} y verificando SHA256…', version=release.version)
-        def fetch():
-            try:
-                return download_update(self.user_data_dir, release), ''
-            except Exception as error:
-                return None, str(error)
-        def ready(result):
-            _, error = result
-            if error:
-                self.set_text(self.update_label, 'No se pudo descargar: {error}', error=error)
-                self.say(error)
-                self.update_install_button.disabled = True
-                return
-            self.set_text(self.update_label, 'APK {version} verificado. Pulsa Instalar actualización.', version=release.version)
-            self.update_install_button.disabled = False
-        self.run_job(fetch, ready)
+
+        def ready(_):
+            self.verified_release = release
+            self.offer_update = automatic
+            self.set_text(self.update_label, 'APK {version} verificado. Pulsa Instalar actualización.',
+                          version=release.version)
+
+        self.update_job(lambda: download_update(directory, release), ready, 'No se pudo descargar: {error}')
+
+    def install_blocked(self):
+        from updates import session_blocks_install
+        if self.busy or self.preflight.pending or self.navigation.paused:
+            return True
+        state = load_preferences(Path(self.user_data_dir) / 'host-status.json')
+        return session_blocks_install(state, self.host_service_running())
+
+    def offer_verified_update(self):
+        # Called by the foreground status timer and on resume. Never stop a match.
+        if (not self.offer_update or not self.verified_release or self.closed
+                or self.navigation.scope() is not self.sections.current_screen or self.install_blocked()):
+            return
+        self.offer_update = False
+        content = BoxLayout(orientation='vertical', spacing=dp(6), padding=dp(6))
+        prompt = self.label('', 58, 15)
+        self.set_text(prompt, 'Versión {version} verificada. ¿Instalar ahora?', version=self.verified_release.version)
+        content.add_widget(prompt)
+        popup = Popup(title=tr('Actualización disponible'), content=content,
+                      size_hint=(.92, None), height=dp(244))
+
+        def install():
+            popup.dismiss(animation=False)
+            self.install_update()
+
+        self.button(content, 'Instalar actualización', install)
+        self.button(content, 'Más tarde', lambda: popup.dismiss(animation=False))
+        self.navigation.menu.reset()
+        popup.open(animation=False)
 
     def install_update(self):
-        if platform != 'android' or not self.update_allowed(self.install_update):
+        if platform != 'android' or self.update_running or not self.verified_release:
+            return
+        if self.install_blocked():
+            self.offer_update = True
+            self.say('La instalación se ofrecerá cuando Netplay esté libre.')
             return
         from updates import install_update
+        self.offer_update = False
         try:
             self.persist()
             self.say(install_update(self.user_data_dir))
@@ -1160,7 +1398,15 @@ class MobileApp(App):
             return
         from downloads import download_state
         self.say('Descargando y verificando estado {game}…', game=game.upper())
-        self.run_job(lambda: download_state(self.user_data_dir, game), self.say)
+        origin = self.sections.current
+
+        def finished(message):
+            self.say(message)
+            if (origin == self.sections.current == 'games' and not self.navigation.paused
+                    and self.navigation.scope() is self.sections.current_screen):
+                self.hub.state_guide(game)
+
+        self.run_job(lambda: download_state(self.user_data_dir, game), finished)
 
     def export_koth_state(self):
         event = self.koth_choices.get(self.koth_selected_id)
@@ -1169,7 +1415,45 @@ class MobileApp(App):
         game, _ = event_match(event, self.koth_default_game)
         self.export_match_state(game)
 
+    def diagnose(self, repair=False):
+        from diagnostics import inspect_game, history
+        flow = self.preflight
+        if self.busy or flow.pending or self.navigation.paused:
+            return
+        game = self.export_game.text
+        directory = self.user_data_dir
+        if self.active_mobile_session():
+            flow.dialog(game, tr('Partida activa. Solo lectura.') + '\n' + history(directory), [], close='Cerrar')
+            return
+        slot = self.inputs['pine_slot'].text
+        uri = flow.documents.get(game, {}).get('uri')
+        progress = 'Reparando archivos. Cerrar no interrumpe la descarga.' if repair else 'Consultando…'
+        flow.dialog(game, tr(progress), [], close='Cerrar')
+        popup = flow.popup
+
+        def finish(result):
+            self.say('Listo.')
+            if flow.popup is not popup:
+                return
+            if self.navigation.paused or self.active_mobile_session() or game != self.export_game.text:
+                flow.dismiss()
+                return
+            message, damaged, missing = result
+            actions = [('Reintentar', self.diagnose)]
+            if damaged:
+                actions.append(('Reparar archivos', lambda: self.diagnose(True)))
+            if missing:
+                actions.append(('Elegir ISO o CHD', lambda: flow.pick(game)))
+            else:
+                actions.append(('Preparar ARMSX2', lambda: flow.setup(game)))
+            flow.dialog(game, message, actions, close='Cerrar')
+
+        self.run_job(lambda: inspect_game(directory, game, flow.android, uri, slot, repair), finish)
+
     def test_pine(self):
+        if self.active_mobile_session() or self.preflight.pending:
+            self.say('Detén la partida antes de probar PINE.')
+            return
         slot = self.inputs['pine_slot'].text
         self.run_job(lambda: pine_diagnostics(slot, android=platform == 'android'), self.say)
 
@@ -1178,13 +1462,19 @@ class MobileApp(App):
         session = self.account.session if self.discord_verified else None
         event = self.koth_choices.get(self.koth_selected_id, {})
         casual = self.koth_category() == 'casual'
-        for button in (self.koth_create, self.koth_start):
-            button.opacity = 1 if casual else 0
-            button.height = dp(48) if casual else 0
+        for game, button in self.koth_games.items():
+            self.highlight_event(button, game == self.koth_default_game)
         self.koth_create.disabled = not casual
-        self.koth_start.disabled = not (
-            session and self.koth_owner_scope == (source, session) and self.koth_events_url == source
-            and event.get('casual') and event.get('status') == 'draft' and event['id'] in self.koth_owned)
+        current = self.koth_events_url == source and bool(event)
+        owner = (current and session and self.koth_owner_scope == (source, session)
+                 and (event['id'] in self.koth_owned if casual else self.koth_admin))
+        self.koth_start.disabled = not (owner and event.get('status') == 'draft')
+        self.koth_finish.disabled = not (owner and casual)
+        self.koth_leave.disabled = not (current and casual and (session or self.hill_guest_ticket(event)))
+        self.koth_board.disabled = not current
+        self.koth_watch.disabled = not (current and session)
+        for button in (self.koth_create, self.koth_finish, self.koth_leave):
+            button.opacity = 1 if casual else 0
         try:
             match = event_match(event, self.koth_default_game) if event else None
         except ValueError:
@@ -1194,9 +1484,9 @@ class MobileApp(App):
             self.set_text(self.koth_match_label, 'Juego: {game}', game=match[0].upper())
         else:
             self.set_text(self.koth_match_label, 'El estado configurado no es compatible.' if event else '')
-        self.koth_join.disabled = True
-        if not self.discord_verified or not self.account.session:
-            self.set_text(self.koth_info, 'Inicia sesión con Discord para inscribirte y conectar.')
+        self.koth_join.disabled = not (match and current)
+        if not session:
+            self.set_text(self.koth_info, 'Puedes entrar como invitado. Para observar necesitas Discord.')
         elif self.koth_events_url != self.koth_url:
             self.set_text(self.koth_info, 'Actualiza los eventos del servidor KOTH.')
         elif self.koth_selected_id not in self.koth_choices:
@@ -1216,6 +1506,12 @@ class MobileApp(App):
     def tournament_source(self):
         return self.koth_url
 
+    @staticmethod
+    def highlight_event(button, selected):
+        button.background_normal = button.background_down = ''
+        button.background_color = (1, .54, .2, 1) if selected else (.11, .16, .25, 1)
+        button.color = (.05, .08, .12, 1) if selected else (1, 1, 1, 1)
+
     def event_categories(self, parent, default, render):
         row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(6))
         parent.add_widget(row)
@@ -1226,111 +1522,20 @@ class MobileApp(App):
             nonlocal selection
             selection = category
             for key, button in buttons.items():
-                button.background_color = (.22, .39, .78, 1) if key == selection else (.10, .15, .25, 1)
+                self.highlight_event(button, key == selection)
             render()
 
         for key, label in (('casual', 'Casual'), ('official', 'Oficial')):
             button = self.button(row, label, lambda key=key: select(key))
-            button.background_color = (.22, .39, .78, 1) if key == default else (.10, .15, .25, 1)
+            self.highlight_event(button, key == default)
             buttons[key] = button
         return lambda: selection
-
-    def open_tournaments(self):
-        from koth_client import scheduled_tournaments
-        source = self.tournament_source()
-        session = self.account.session if self.discord_verified else None
-
-        def show(events):
-            verified_session = self.account.session if self.discord_verified else None
-            if source != self.tournament_source() or session != verified_session:
-                return
-            self.tournament_catalog = events
-            self.say('Torneos actualizados.')
-            self.render_tournaments()
-
-        self.run_job(lambda: scheduled_tournaments(https_url(source), all_statuses=True, session=session), show)
-
-    def render_tournaments(self):
-        from koth_client import tournament_label
-        source = self.tournament_source()
-        events = active_events(self.tournament_catalog, casual=self.tournament_category() == 'casual')
-        selected = next((event for event in events if event['id'] == self.tournament_id), None)
-        self.tournament_id = None
-        self.tournament_details.clear_widgets()
-        self.tournament_events.clear_widgets()
-        for event in events:
-            self.button(self.tournament_events, tournament_label(event) + ' · ' +
-                        self.tournament_state(event['status']),
-                        lambda event=event: self.select_tournament(source, event))
-        if events:
-            self.select_tournament(source, selected or events[0])
-        else:
-            self.label_in(self.tournament_events, 'No hay torneos disponibles.')
 
     @staticmethod
     def tournament_state(status):
         labels = {'draft': 'Inscripciones', 'running': 'En curso', 'finished': 'Finalizado',
                   'waiting': 'Pendiente', 'ready': 'Listo', 'bye': 'Pase libre', 'cancelled': 'Cancelado'}
         return tr(labels.get(status, status))
-
-    def select_tournament(self, source, event):
-        from koth_client import tournament_bracket
-        if self.busy or source != self.tournament_source():
-            return
-        self.tournament_id = event['id']
-        panel = self.tournament_details
-        panel.clear_widgets()
-        self.label_in(panel, event['name'], 19)
-        self.run_job(lambda: tournament_bracket(https_url(source), event['id']),
-                     lambda data: self.show_tournament(source, event, data))
-
-    def show_tournament(self, source, event, data):
-        import webbrowser
-        from koth_client import site_url
-        if not self.is_current_tournament(source, event):
-            return
-        panel = self.tournament_details
-        status = data.get('status', event.get('status', 'draft'))
-        if status not in ('draft', 'running'):
-            self.tournament_catalog = [item for item in self.tournament_catalog if item['id'] != event['id']]
-            self.render_tournaments()
-            return
-        try:
-            match = event_match(data, self.game.text, event=event)
-        except ValueError as error:
-            self.label_in(panel, str(error), 14, 42)
-            match = None
-        if match:
-            label = self.label_in(panel, '', 14, 30)
-            self.set_text(label, 'Juego: {game}', game=match[0].upper())
-        if status == 'draft':
-            self.button(panel, 'Inscribirme en el torneo', lambda: self.enroll_tournament(source, event))
-        if status == 'running' and match:
-            network = None
-            if event['format'] == 'round_robin':
-                self.label_in(panel, 'Red del combate', 14, 40)
-                network = Spinner(text='ZeroTier', values=('ZeroTier', 'Netplay'), size_hint_y=None, height=dp(48))
-                panel.add_widget(network)
-            self.button(panel, 'Conectar a mi cruce', lambda: self.connect_tournament(
-                source, event, data, network.text if network else None))
-        self.button(panel, 'Abrir cuadro público', lambda: webbrowser.open(
-            f"{site_url(source)}/torneos/{int(event['id'])}/publico/"))
-        bracket = self.tournament_column(panel)
-        self.label_in(bracket, 'Cuadro del torneo', 17)
-        if not data['fixtures']:
-            self.label_in(bracket, 'El cuadro todavía no está disponible.')
-        stages = {'winners': 'Ganadores', 'losers': 'Perdedores', 'grand_final': 'Gran final',
-                  'reset': 'Final decisiva', 'tiebreak': 'Desempate', 'round_robin': 'Todos contra todos'}
-        previous = None
-        for row in data['fixtures']:
-            group = row['stage'], row['round_number']
-            if group != previous:
-                previous = group
-                self.label_in(bracket, tr('{stage} · Ronda {number}', stage=tr(stages.get(group[0], group[0])),
-                                         number=group[1]), 15, 34)
-            p1, p2 = (self.tournament_player(row, slot) for slot in (1, 2))
-            self.label_in(bracket, f"#{row['number']} · {self.tournament_state(row['status'])}\n"
-                          f"{p1}  {row['p1_wins']} – {row['p2_wins']}  {p2}", 14, 58)
 
     @staticmethod
     def tournament_player(row, slot):
@@ -1340,22 +1545,6 @@ class MobileApp(App):
             return tr('Perdedor #{number}' if row.get(f'source{slot}_loser') else 'Ganador #{number}',
                       number=number)
         return '—'
-
-    def is_current_tournament(self, source, event):
-        return source == self.tournament_source() and event['id'] == self.tournament_id
-
-    def enroll_tournament(self, source, event):
-        from koth_client import join_tournament
-        session = self.account.session if self.discord_verified else None
-        if not session:
-            self.say('Inicia sesión con Discord para inscribirte.')
-            return
-
-        def show(participant):
-            if self.is_current_tournament(source, event) and self.account.session == session:
-                self.say('Inscripción confirmada en {name} (#{id}).', name=event['name'], id=participant)
-
-        self.run_job(lambda: join_tournament(source, session, event['id']), show)
 
     def connect_tournament(self, source, event, bracket, network=None):
         from host import prepare_files
@@ -1370,9 +1559,15 @@ class MobileApp(App):
         if self.active_mobile_session():
             self.say('Ya hay una partida activa. Deténla antes de crear otra.')
             return
+        generation = self.tournament_generation
+        if not self.tour_current(generation) or event['id'] != self.tournament_id:
+            self.say('Actualiza los torneos con la cuenta actual.')
+            return
+        selected = network.text if network else None
+        settings = (self.inputs['pine_slot'].text, self.inputs['zt_address'].text)
         try:
             url = https_url(source)
-            preference = {'Netplay': 'relay', 'ZeroTier': 'zerotier'}.get(network, 'direct-only')
+            preference = {'Netplay': 'relay', 'ZeroTier': 'zerotier'}.get(selected, 'direct-only')
             address = '0.0.0.0'
             if preference != 'relay':
                 try:
@@ -1396,13 +1591,18 @@ class MobileApp(App):
             event_settings = {**event, **{key: bracket[key] for key in ('match_state', 'match_game', 'game')
                                           if bracket.get(key)}}
             match = event_match(fixture, fallback_game, event=event_settings)
+            if (fixture.get('event_id') != event['id'] or fixture.get('role') not in ('p1', 'p2')
+                    or match[0] != event_match(event_settings, fallback_game)[0]):
+                raise ValueError('El cruce no corresponde al torneo seleccionado.')
             prepare_files(self.user_data_dir, match[0])
             return fixture, match
 
         def show(result):
             fixture, match = result
-            if (not self.is_current_tournament(source, event) or not self.discord_verified
-                    or self.account.session != session):
+            if (not self.tour_current(generation) or self.tournament_id != event['id']
+                    or event['status'] != 'running' or (network and selected != network.text)
+                    or settings != (self.inputs['pine_slot'].text, self.inputs['zt_address'].text)):
+                self.say('Cambió la selección. Vuelve a consultar el cruce.')
                 return
             if not fixture:
                 self.say('Todavía no tienes un cruce listo en este torneo.')
@@ -1411,7 +1611,8 @@ class MobileApp(App):
                 self.say('Ya hay una partida activa. Deténla antes de crear otra.')
                 return
             role = fixture['role']
-            config = {'directory': self.user_data_dir, 'game': match[0], 'pine_slot': slot,
+            config = {'directory': self.user_data_dir, 'game': match[0], 'variant': match[1],
+                      'pine_slot': slot,
                       'address': address, 'transport': 'direct', 'fixture': {
                           'event_id': fixture['event_id'], 'fixture_id': fixture['fixture_id']},
                       'url': url, 'role': 'host' if role == 'p1' else 'guest',
@@ -1437,17 +1638,18 @@ class MobileApp(App):
         def fetch():
             events = list_events(url)
             try:
-                owned = management_access(url, session)['casual_ids'] if session else []
+                owned = management_access(url, session) if session else {}
             except AccountError as error:
-                return events, [], str(error)
+                return events, {}, str(error)
             return events, owned, None
 
         def show(result):
-            if source != self.koth_url:
+            if source != self.koth_url or session != (self.account.session if self.discord_verified else None):
                 return
             events, owned, error = result
             self.koth_owner_scope = (source, session)
-            self.koth_owned = set(owned)
+            self.koth_admin = owned.get('official') is True
+            self.koth_owned = set(owned.get('casual_ids', ()))
             self.show_koth_events(source, events)
             if error:
                 self.say(error)
@@ -1466,7 +1668,7 @@ class MobileApp(App):
     def render_koth_events(self):
         statuses = {'draft': '{event} · Preparación', 'running': '{event} · En curso'}
         self.koth_choices = {event['id']: event for event in
-                             active_events(self.koth_events, casual=self.koth_category() == 'casual')}
+                             active_events(self.koth_events, casual=self.koth_category() == 'casual') if self.hill_filter(event)}
         if self.koth_selected_id not in self.koth_choices:
             self.koth_selected_id = None
         self.koth_events_box.clear_widgets()
@@ -1476,7 +1678,13 @@ class MobileApp(App):
             button = ToggleButton(group=self.koth_events_box, allow_no_selection=False,
                                   state='down' if event_id == self.koth_selected_id else 'normal',
                                   size_hint_y=None, height=dp(48), font_size=dp(15))
-            self.set_text(button, statuses[event['status']], event=event['name'])
+            button.event_id = event_id
+            self.highlight_event(button, button.state == 'down')
+            button.bind(state=lambda widget, state: self.highlight_event(widget, state == 'down'))
+            summary = f"{event['name']} · {self.koth_default_game.upper()} · {len(event.get('queue', []))}/{event.get('max_participants', '—')} · Meta {event.get('target_points', '—')}"
+            if not event.get('casual') and event.get('prize_points'):
+                summary += f" · Premio {event['prize_points']}"
+            self.set_text(button, statuses[event['status']], event=summary)
             button.bind(on_release=lambda _, selected=event_id: self.select_koth_event(selected))
             self.koth_events_box.add_widget(button)
         self.refresh_koth_entry()
@@ -1503,11 +1711,7 @@ class MobileApp(App):
                                         ('Puntos para ganar (1–1000)', '5', True),
                                         ('Cupo de jugadores (2–100)', '8', True)]:
             self.label_in(content, label, 14, 26)
-            field = TextInput(text=default, multiline=False, size_hint_y=None, height=dp(48),
-                              font_size=dp(16), input_type='number' if numeric else 'text',
-                              input_filter='int' if numeric else None)
-            content.add_widget(field)
-            fields.append(field)
+            fields.append(self.hill_input(content, numeric, default))
         self.label_in(content, 'Juego', 14, 26)
         game = Spinner(text=self.koth_default_game.upper(), values=('UN5', 'UN6'), size_hint_y=None, height=dp(44))
         content.add_widget(game)
@@ -1543,7 +1747,8 @@ class MobileApp(App):
             except ValueError:
                 self.set_text(error_label, 'Revisa el nombre, la meta y el cupo.')
                 return
-            popup.dismiss()
+            popup.dismiss(animation=False)
+            self.koth_default_game = game.text.lower()
             self.manage_casual(source, session, {'name': name, 'target_points': points, 'max_participants': capacity,
                                                  'match_state': labels[state.text]})
 
@@ -1554,8 +1759,7 @@ class MobileApp(App):
     def start_casual(self):
         if self.koth_start.disabled or self.busy:
             return
-        self.manage_casual(self.koth_events_url, self.account.session, {'action': 'start'},
-                           self.koth_choices[self.koth_selected_id])
+        self.hill_action('start')
 
     def manage_casual(self, source, session, body, event=None):
         from koth_client import get_event, management_command
@@ -1579,30 +1783,39 @@ class MobileApp(App):
             choices[result['id']] = result
             if self.koth_owner_scope != (source, session):
                 self.koth_owned.clear()
+                self.koth_admin = False
             self.koth_owner_scope = (source, session)
-            self.koth_owned.add(result['id'])
+            if result.get('casual'):
+                self.koth_owned.add(result['id'])
             self.koth_events_url = source
             self.koth_selected_id = result['id']
             self.show_koth_events(source, choices.values())
-            self.say('Evento iniciado: {event}.' if event else 'Evento creado: {event}.', event=result['name'])
+            if body.get('action') == 'finish':
+                self.stop_matching_event(result['id'])
+                self.say('Evento finalizado.')
+            else:
+                self.say('Evento iniciado: {event}.' if event else 'Evento creado: {event}.', event=result['name'])
 
         self.run_job(submit, show)
 
     def select_koth_event(self, event_id):
         self.koth_selected_id = event_id
+        for button in self.koth_events_box.children:
+            if isinstance(button, ToggleButton):
+                button.state = 'down' if button.event_id == event_id else 'normal'
         self.refresh_koth_entry()
 
-    def join_koth(self):
+    def join_koth(self, *, observe=False, code=None, player=None, spectators=True):
         if self.busy:
             self.say('Espera a que termine la consulta actual.')
             return
         self.refresh_koth_entry()
-        if self.koth_join.disabled:
+        if not code and (self.koth_watch.disabled if observe else self.koth_join.disabled):
             return
         from appdata import DATA_DIR
-        from koth_client import MembershipStore, enroll
+        from koth_client import MembershipStore, enroll, watch_ticket, event_for_ticket
         try:
-            url = https_url(self.koth_events_url)
+            url = https_url(self.koth_url if code else self.koth_events_url)
             transport = self.koth_modes[self.koth_network.text]
             address = '0.0.0.0'
             if transport == 'auto':
@@ -1627,36 +1840,64 @@ class MobileApp(App):
         except ValueError:
             self.say('Revisa el puerto PINE en la pestaña Conexión.')
             return
-        session = self.account.session
-        account = self.account.account or {}
-        name = account.get('nick') or account.get('username') or tr('Cuenta Discord')
+        session = self.account.session if self.discord_verified else ''
+        account = (self.account.account or {}) if session else {}
+        name = player or account.get('nick') or account.get('username') or 'Invitado'
         identity = account.get('id')
-        if not identity:
+        if session and not identity and not code and not observe:
             self.say('No se pudo identificar tu cuenta. Vuelve a iniciar sesión con Discord.')
             return
-        account_key = hashlib.sha256(str(identity).encode()).hexdigest()
+        account_key = hashlib.sha256(str(identity).encode()).hexdigest() if session else 'guest'
         store = MembershipStore(DATA_DIR / f'mobile-koth-{account_key}.json')
-        event = self.koth_choices[self.koth_selected_id]
+        event = {} if code else self.koth_choices[self.koth_selected_id]
+        context = self.hill_context()
 
         config = {'directory': self.user_data_dir, 'pine_slot': slot,
                   'address': address, 'koth_transport': transport, 'transport': 'direct', 'role': 'koth', 'url': url,
-                  'nick': name, 'overlay': False, 'event_name': event['name'],
+                  'nick': name, 'overlay': False, 'observing': observe, 'spectators': spectators,
                   'stop_file': str(Path(self.user_data_dir) / 'host.stop')}
 
-        def show(result):
-            message = 'Inscripción confirmada en {event}. Puntos: {points}.'
-            values = {'event': result['event']['name'], 'points': result['points']}
-            if result['address_changed']:
-                message = 'Inscripción confirmada en {event}. Puntos: {points}. IP actualizada. Puntos descontados: {deducted}.'
-                values['deducted'] = result['points_deducted']
-            self.say(message, **values)
+        def show(result, intent):
+            if context != self.hill_context() or self.active_mobile_session():
+                self.say('Cambió la selección o la sesión. Revisa la inscripción antes de continuar.')
+                return
+            details = result['event']
+            game, variant = event_match(details, self.koth_default_game, event=event)
+            if (game != self.koth_default_game or details.get('status') == 'finished'
+                    or (event and details['id'] != event['id'])
+                    or bool(details.get('casual')) != (self.koth_category() == 'casual')):
+                self.say('El evento no corresponde a la selección actual.')
+                return
+            config.update(game=game, variant=variant, event_name=details['name'], koth_event_id=details['id'])
+            if observe or code:
+                self.say('Conectando al evento.')
+            elif result.get('address_changed'):
+                self.say('Inscripción confirmada en {event}. Puntos: {points}. IP actualizada. Puntos descontados: {deducted}.',
+                         event=details['name'], points=result['points'], deducted=result['points_deducted'])
+            else:
+                self.say('Inscripción confirmada en {event}. Puntos: {points}.',
+                         event=details['name'], points=result['points'])
             if platform == 'android':
-                game, _ = event_match(result['event'], self.koth_default_game, event=event)
-                config.update(game=game)
-                self.launch_mobile_service(dict(config, koth_ticket=result['ticket']), return_to_game=False)
+                if code:
+                    choices = {e['id']: e for e in self.koth_events} if self.koth_events_url == url else {}
+                    choices[details['id']] = details
+                    self.koth_events_url = url
+                    self.koth_selected_id = details['id']
+                    self.show_koth_events(url, choices.values())
+                self._start_service(dict(config, koth_ticket=result['ticket']), intent)
 
-        self.run_job(lambda: enroll(url, event, name, store, netplay_session=session,
-                                    address=address if transport == 'zerotier' else ''), show)
+        def connect():
+            if code:
+                return dict(ticket=code, event=event_for_ticket(url, code))
+            if observe:
+                return watch_ticket(url, session, event['id'])
+            return enroll(url, event, name, store, netplay_session=session,
+                          address=address if session and transport == 'zerotier' else '')
+
+        def ready(_, intent):
+            if context == self.hill_context() and not self.active_mobile_session():
+                self.run_job(connect, lambda result: show(result, intent))
+        self.preflight.start(dict(config, game=self.koth_default_game), completed=ready)
 
     def stop_koth(self):
         state = load_preferences(Path(self.user_data_dir) / 'host-status.json')
@@ -1689,6 +1930,15 @@ class MobileApp(App):
         account = self.account.account or {}
         name = account.get('nick') or account.get('username') or tr('Cuenta Discord')
         self.discord_verified = bool(ok and self.account.session)
+        self.hub.reset()
+        self.hub.home.refresh()
+        if self.discord_verified:
+            Clock.schedule_once(self.hub.poll)
+        if self.sections.current in ('profile', 'missions', 'ranked', 'origin', 'editor', 'lineup', 'board', 'visitor'):
+            if self.sections.current in ('profile', 'missions'):
+                self.hub.refresh(self.sections.current)
+            else:
+                self.sections.current = 'profile'
         if self.discord_verified:
             self.set_text(self.account_label, 'Sesión: {name}', name=name)
         else:
@@ -1726,11 +1976,19 @@ class MobileApp(App):
         self.client_status.text = message or tr('Sin conexión.')
         self.tournament_status.text = (message if state.get('tournament') else None) or tr('Sin conexión.')
         self.koth_status.text = (message if state.get('role') == 'koth' else None) or tr('KOTH desconectado.')
+        board = state.get('koth_board')
+        if (board and board.get('id') in self.koth_choices and state.get('role') == 'koth'
+                and state.get('phase') in ('playing', 'waiting')):
+            self.koth_choices[board['id']].update(board)
+            if self.board_popup and board['id'] == self.koth_selected_id:
+                self.hill_board(board)
         self.refresh_pvp_restart(state)
+        self.offer_verified_update()
         role = state.get('role')
         self.pvp_watch_status.text = (message if role == 'watch' else None) or tr('Sin conexión.')
         invite = spectator.invitation_path(Path(self.user_data_dir) / 'host.stop')
-        self.pvp_copy_button.disabled = role != 'host' or not invite.is_file()
+        self.pvp_copy_button.disabled = (role != 'host' or state.get('phase') not in ('waiting', 'playing')
+                                         or not invite.is_file())
         if state.get('phase') in ('starting', 'preparing', 'waiting', 'playing', 'stopping'):
             updated = state.get('time')
             if isinstance(updated, (int, float)) and time.time() - updated > 12:
@@ -1739,7 +1997,7 @@ class MobileApp(App):
 
     def refresh_pvp_restart(self, state):
         stop = Path(self.user_data_dir) / 'host.stop'
-        active = state.get('phase') in ('playing', 'preparing', 'waiting') and not state.get('tournament')
+        active = state.get('phase') in ('playing', 'preparing', 'waiting') and not state.get('tournament') and not state.get('ranked_id')
         role = state.get('role')
         status = pvp_restart.read(pvp_restart.paths(stop)[0]) if active and role in self.restart_buttons else {}
         self.restart_status = status
@@ -1752,7 +2010,7 @@ class MobileApp(App):
             label.text += '\n' + tr(message)
         incoming = status.get('id') if phase == 'incoming' else None
         if self.restart_popup is not None and incoming != self.restart_popup_id:
-            self.restart_popup.dismiss()
+            self.restart_popup.dismiss(animation=False)
             self.restart_popup = None
         if incoming and incoming != self.restart_popup_id:
             self.restart_popup_id = incoming
@@ -1766,6 +2024,7 @@ class MobileApp(App):
                 self.localized_widgets.pop(accept, None)
                 self.localized_widgets.pop(reject, None)
 
+            popup.cancel_action = lambda: self.answer_pvp_restart('reject', status)
             popup.bind(on_dismiss=forget_buttons)
             self.restart_popup = popup
             popup.open()
@@ -1814,6 +2073,9 @@ class MobileApp(App):
             return
         from host import prepare_files, zerotier_guest_state
         endpoint, game, tag, key = details
+        table = self.hub.home.battle.table
+        watch_target = table.target if table.visible else None
+        session = self.account.session
         try:
             slot = int(self.inputs['pine_slot'].text)
             if not 1 <= slot <= 65535:
@@ -1829,6 +2091,10 @@ class MobileApp(App):
             return prepare_files(self.user_data_dir, game, expected_state_tag=expected_tag)
 
         def launch(_):
+            if session != self.account.session or (watch_target and
+                    (not table.visible or watch_target != table.target or details != table.details)):
+                self.say('Preparación cancelada al cambiar de sala.')
+                return
             if not self.active_mobile_session():
                 self.match_roles.current = 'watch'
                 self.launch_mobile_service(config)
@@ -1840,14 +2106,23 @@ class MobileApp(App):
             self.answer_pvp_restart('request', self.restart_status)
 
     def answer_pvp_restart(self, action, status):
+        stop = Path(self.user_data_dir) / 'host.stop'
+        current = pvp_restart.read(pvp_restart.paths(stop)[0])
+        expected = 'ready' if action == 'request' else 'incoming'
+        if (stop.exists() or not status.get('id') or current.get('id') != status['id']
+                or current.get('phase') != expected):
+            self.refresh_host()
+            self.say(pvp_restart.MESSAGES['expired'])
+            return
         try:
-            pvp_restart.command(Path(self.user_data_dir) / 'host.stop', action, status)
+            pvp_restart.command(stop, action, status)
         except OSError as error:
             self.say(str(error))
             return
         if self.restart_popup is not None:
-            self.restart_popup.dismiss()
+            self.restart_popup.dismiss(animation=False)
             self.restart_popup = None
+        self.navigation.menu.reset()
         if action in ('request', 'accept'):
             self.open_emulator()
 
@@ -1857,20 +2132,10 @@ class MobileApp(App):
     def start_client(self):
         self.start_session('guest')
 
-    def start_session(self, role, room_ip=None, room_tag=None, *, private_code=None):
+    def start_session(self, role, room_ip=None, room_tag=None, *, private_code=None, challenge=None, battle=None):
         if platform != 'android':
             self.say('El servicio host se inicia desde la APK Android.')
             return
-        if self.overlay.active:
-            from jnius import autoclass
-            activity = autoclass('org.kivy.android.PythonActivity').mActivity
-            Settings = autoclass('android.provider.Settings')
-            if not Settings.canDrawOverlays(activity):
-                Intent, Uri = autoclass('android.content.Intent'), autoclass('android.net.Uri')
-                activity.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                               Uri.parse('package:' + activity.getPackageName())))
-                self.say('Permite Mostrar sobre otras apps, vuelve y pulsa Crear partida.')
-                return
         from host import prepare_files, zerotier_guest_state
         if self.active_mobile_session():
             self.say('Ya hay una partida activa. Deténla antes de crear otra.')
@@ -1881,10 +2146,20 @@ class MobileApp(App):
                 raise ValueError(tr('Puerto PINE inválido.'))
             address = self.inputs['zt_address'].text.strip()
             selector = self.host_transport if role == 'host' else self.client_transport
-            transport = self.transport_mode(selector)
+            transport = 'challenge' if challenge else self.transport_mode(selector)
+            if battle:
+                transport = {'Netplay': 'server', 'P2P': 'p2p', 'ZeroTier': 'direct'}[battle[0]]
             if address and transport == 'direct':
                 address = validate_address(address)
             game = self.game.text if role == 'host' else self.client_game.text
+            if battle:
+                game = battle[1]
+            if challenge:
+                from netlink import test_code
+                if not self.discord_verified or challenge.get('game') not in ('UN5', 'UN6'):
+                    raise ValueError('Reto no válido.')
+                game = challenge['game'].lower()
+                private_code = test_code(challenge['code'])
             host_ip = resolve_zerotier_host(room_ip or self.host_ip.text, address) if role == 'guest' and transport == 'direct' else ''
             ipv6_invite = ''
             if transport == 'ipv6':
@@ -1897,11 +2172,13 @@ class MobileApp(App):
                 else:
                     ipv6_invite = self.ipv6_invite.text.strip()
                     ipv6_link.parse(ipv6_invite)
-            if private_code is not None:
+            if private_code is not None and not challenge:
                 from netlink import test_code
                 private_code = test_code(private_code)
                 transport = 'private-test'
-            room_id = self.selected_room_id if role == 'guest' and transport in ('server', 'p2p') else ''
+            room_id = ''
+            if role == 'guest' and transport in ('server', 'p2p'):
+                room_id = battle[2] if battle else self.selected_room_id
             if role == 'guest' and transport in ('server', 'p2p'):
                 if not room_id:
                     raise ValueError(tr('Selecciona una sala de la lista.'))
@@ -1924,7 +2201,16 @@ class MobileApp(App):
                 return prepare_files(self.user_data_dir, game, expected_state_tag=tag)
             return prepare_files(self.user_data_dir, game)
 
+        session = self.account.session
+        selection = self.preflight.context()
+
         def launch(_):
+            if selection != self.preflight.context():
+                self.say('Preparación cancelada al cambiar de pantalla.')
+                return
+            if session != self.account.session or self.active_mobile_session():
+                self.say('La sesión cambió. Vuelve a iniciar la partida.')
+                return
             if transport == 'ipv6' and role == 'host':
                 from kivy.core.clipboard import Clipboard
                 Clipboard.copy(ipv6_invite)
@@ -1932,8 +2218,9 @@ class MobileApp(App):
         self.run_job(prepare, launch)
 
     def active_mobile_session(self):
+        from updates import session_starting
         state = load_preferences(Path(self.user_data_dir) / 'host-status.json')
-        return bool(self.update_wait) or self.host_is_starting(state) or self.host_service_running()
+        return session_starting(state) or self.host_service_running()
 
     def host_service_running(self):
         if platform != 'android':
@@ -1945,6 +2232,12 @@ class MobileApp(App):
         return any(running.get(i).service.getClassName().endswith('.ServiceHost') for i in range(running.size()))
 
     def launch_mobile_service(self, config, return_to_game=True):
+        if return_to_game:
+            self.preflight.start(config)
+        else:
+            self._start_service(config)
+
+    def _start_service(self, config, intent=None):
         import json
         from jnius import autoclass
         from appdata import write_json
@@ -1954,16 +2247,47 @@ class MobileApp(App):
         (Path(self.user_data_dir) / 'host-room.json').unlink(missing_ok=True)
         write_json(Path(self.user_data_dir) / 'host-status.json',
                    {'phase': 'starting', 'role': config['role'], 'tournament': bool(config.get('fixture')),
+                    'ranked_id': config.get('ranked_id'),
                     'message': tr('Servicio iniciando…'), 'pine_slot': config['pine_slot'],
                     'time': time.time()}, private=True)
-        config = dict(config, language=self.language)
+        config = dict(config, language=self.language,
+                      community=bool(self.discord_verified and self.account.session))
+        from host import supports_port_reservation
+        config['nat_pmp'] = self.reserve_port.active and supports_port_reservation(config)
         service = autoclass('org.un5.narutonetplay.ServiceHost')
         activity = autoclass('org.kivy.android.PythonActivity').mActivity
         title = 'Naruto Netplay · KOTH' if config['role'] == 'koth' else 'Naruto Netplay'
-        service.start(activity, '', title, tr('Vuelve a ARMSX2 y pulsa Reanudar.'), json.dumps(config))
-        if return_to_game:
+        window = None
+        try:
+            # Only ACTION_VIEW with our selected ISO/CHD creates a session-owned window.
+            if intent is not None and intent.getAction() == 'android.intent.action.VIEW' and intent.getData() is not None:
+                window = autoclass('org.un5.narutonetplay.MatchWindow')
+                config['match_window'] = window.prepare(activity)
+            service.start(activity, '', title, tr('Vuelve a ARMSX2 y pulsa Reanudar.'), json.dumps(config))
+        except Exception:
+            if 'match_window' in config:
+                window.cancel(config['match_window'])
+            write_json(Path(self.user_data_dir) / 'host-status.json',
+                       {'phase': 'error', 'message': 'No se pudo iniciar el servicio.', 'time': time.time()},
+                       private=True)
+            raise
+        if config['nat_pmp']:
+            self.reserve_port.active = False
+        if self.sections.current == 'home' and self.hub.home.battle.step:
+            self.hub.home.battle.advanced(config['role'])
+        if config['role'] != 'koth':
             self.say('Vuelve a ARMSX2 y pulsa Reanudar. El servicio prepara la partida.')
-            self.open_emulator()
+        if intent is not None:
+            try:
+                if window is None:
+                    self.preflight.android.open(intent)
+                else:
+                    window.open(config['match_window'], intent)
+            except Exception:
+                if window is not None:
+                    window.cancel(config['match_window'])
+                Path(config['stop_file']).touch()
+                self.say('No se pudo abrir ARMSX2. Se solicitó detener la preparación.')
 
     def stop_host(self):
         (Path(self.user_data_dir) / 'host.stop').touch()
@@ -1973,47 +2297,77 @@ class MobileApp(App):
         if platform != 'android':
             self.say('Abre ARMSX2 en el teléfono.')
             return
-        from jnius import autoclass
-        activity = autoclass('org.kivy.android.PythonActivity').mActivity
-        manager = activity.getPackageManager()
-        for package in ('come.nanodata.armsx2', 'com.armsx2', 'com.armsx2.nightly'):
-            intent = manager.getLaunchIntentForPackage(package)
-            if intent is not None:
-                activity.startActivity(intent)
-                return
-        self.say('Abre ARMSX2 manualmente y pulsa Reanudar.')
+        try:
+            device = self.preflight.android
+            device.open(device.intent())
+        except Exception:
+            self.say('No se pudo abrir ARMSX2. Comprueba su instalación.')
 
     def logout(self):
         if self.auth_timer:
             self.say('Cancela primero el login y espera a que termine.')
             return
         self.discord_verified = False
+        self.hub.reset()
+        self.sections.current = 'settings'
         self.reset_history()
         self.reset_collection()
         self.refresh_koth_entry()
         self.account.acct_logout()
         self.watch_account()
 
+    def suspend_polling(self):
+        self.room_generation += 1
+        for timer in (self.room_timer, self.host_timer):
+            if timer is not None:
+                timer.cancel()
+        self.room_timer = self.host_timer = None
+
     def on_pause(self):
+        self.navigation.pause(True)
+        if self.hub.queue_dialog:
+            self.hub.queue_dialog.pause_search()
         # Allows browser OAuth round-trip; not a foreground service or netplay guarantee.
-        if self.host_timer:
-            self.host_timer.cancel()
-            self.host_timer = None
+        self.suspend_polling()
+        # Android may replace the process during an update without on_stop.
+        try:
+            self.persist()
+        except OSError as error:
+            self.say(str(error))
         return True
 
     def on_resume(self):
+        if self.closed:
+            return
+        if self.hub.queue_dialog:
+            self.hub.queue_dialog.resume_search()
+        self.navigation.pause(False)
+        if self.room_timer is None:
+            self.room_timer = Clock.schedule_interval(self.poll_p2p_rooms, 5)
+        if self.hub.queue_dialog:
+            self.hub.queue_dialog.update()
+        self.preflight.resume()
         self.watch_host()
         self.refresh_host()
 
     def on_stop(self):
+        if self.closed:
+            return
+        self.suspend_polling()
+        self.hub.missions.reset()
+        self.invalidate_tournament()
+        if self.hub.queue_dialog:
+            self.hub.queue_dialog.close()
+        self.preflight.cancel()
+        self.preflight.android.cancel_picker()
+        self.hub.timer.cancel()
+        self.hub.home.battle.table.reset()
+        self.navigation.close()
         self.closed = True
         self.account.acct_cancel_login()
         if self.auth_timer:
             self.auth_timer.cancel()
-        if self.host_timer:
-            self.host_timer.cancel()
-        if self.update_wait:
-            self.update_wait.cancel()
+        self.queue_worker.shutdown(wait=False)
         self.worker.shutdown(wait=False, cancel_futures=True)
         self.store_preview_worker.shutdown(wait=False, cancel_futures=True)
         self.persist()
@@ -2021,7 +2375,7 @@ class MobileApp(App):
     def poll_p2p_rooms(self, _):
         if self.closed:
             return False
-        if (self.sections.current == 'play' and self.match_roles.current == 'guest'
+        if (not self.navigation.paused and self.sections.current == 'play' and self.match_roles.current == 'guest'
                 and self.transport_mode(self.client_transport) == 'p2p'
                 and not self.busy and not getattr(self, '_polling_p2p', False)
                 and not self.active_mobile_session()):
@@ -2040,6 +2394,7 @@ class MobileApp(App):
                     self.refresh_rooms()
                 return
             visible_rooms = [room for room in rooms if room.get('status') in ('waiting', 'playing')
+                             and (not room.get('game') or room['game'].lower() == self.client_game.text)
                              and is_p2p_room(room) == (mode == 'p2p')][:30]
             if automatic and (self.sections.current != 'play' or self.match_roles.current != 'guest'
                               or self.busy or visible_rooms == getattr(self, '_visible_rooms', None)):
@@ -2078,11 +2433,13 @@ class MobileApp(App):
             return self.run_job(api.list_rooms, show)
 
         self._polling_p2p = True
+        generation = self.room_generation
         future = self.worker.submit(api.list_rooms)
 
         def finish(_):
             self._polling_p2p = False
-            if not self.closed and not future.exception():
+            if (not self.closed and generation == self.room_generation and not self.navigation.paused
+                    and not future.cancelled() and not future.exception()):
                 show(future.result())
 
         future.add_done_callback(lambda _: Clock.schedule_once(finish))
@@ -2118,6 +2475,7 @@ class MobileApp(App):
             if address != self.inputs['zt_address'].text.strip():
                 return
             self.zerotier_rooms_box.clear_widgets()
+            rooms = [room for room in rooms if room['game'].lower() == self.client_game.text]
             if not rooms:
                 self.label_in(self.zerotier_rooms_box, 'No se encontraron salas en tu red ZeroTier.', 14, 54)
             for room in rooms:
@@ -2160,8 +2518,16 @@ class MobileApp(App):
         self.run_job(export, self.say)
 
     def open_client_role(self):
-        if self.transport_mode(self.client_transport) not in ('direct', 'ipv6') and not self.busy:
+        if self.hub.skip_guest_refresh:
+            self.hub.skip_guest_refresh = False
+            return
+        if (self.transport_mode(self.client_transport) not in ('direct', 'ipv6')
+                and not self.busy and not self.active_mobile_session()):
             self.refresh_rooms()
+
+    def change_client_game(self, *_):
+        self.zerotier_rooms_box.clear_widgets()
+        self.on_transport_change(self.client_transport, None)
 
     def on_transport_change(self, spinner, _):
         self._visible_rooms = None
@@ -2180,7 +2546,7 @@ class MobileApp(App):
             if self.transport_mode(spinner) == 'p2p':
                 self.transport_container.add_widget(self.test_box)
             self.transport_container.add_widget(self.server_box)
-            if hasattr(self, 'status') and not self.busy:
+            if hasattr(self, 'status') and not self.busy and self.sections.current == 'play':
                 self.refresh_rooms()
 
 

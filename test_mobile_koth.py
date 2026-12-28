@@ -130,3 +130,57 @@ class MobileKothTests(unittest.TestCase):
         prepare.assert_called_once_with(self.config, unittest.mock.ANY)
         self.assertTrue(requests[0]['available'])
         self.assertTrue(requests[-1]['offline'])
+
+    def test_live_board_tracks_turns_without_exposing_credentials(self):
+        self.config.update(koth_event_id=5, spectators=False)
+        boards = []
+        def heartbeat(url, ticket, body):
+            if body.get('offline'):
+                return {}
+            self.assertFalse(body['spectators_enabled'])
+            if boards:
+                self.stop.touch()
+            player = dict(name='Ana', points=len(boards), ticket='private')
+            return dict(self.snapshot, role='guest', ready=False,
+                        event=dict(id=5, name='Copa', current_match={'ticket': 'private'}, queue=[player]))
+        def report(state, message):
+            if state == 'waiting':
+                boards.append(self.config['koth_board'])
+        with (patch('mobile.koth.prepare_files', return_value=(self.state, self.symbols)),
+              patch('mobile.koth.wait_for_match'), patch('mobile.koth.release_game'),
+              patch('mobile.koth.sync', side_effect=heartbeat), patch('mobile.koth.time.sleep')):
+            koth.run_koth(self.config, report)
+        self.assertEqual([b['queue'][0]['points'] for b in boards], [0, 1])
+        self.assertNotIn('private', str(boards))
+
+    def test_watch_never_joins_as_player(self):
+        self.config.update(observing=True)
+        with (patch('mobile.koth.prepare_files', return_value=(self.state, self.symbols)),
+              patch('mobile.koth.wait_for_match'), patch('mobile.koth.release_game'),
+              patch('mobile.koth.sync', return_value=dict(self.snapshot, role='host')),
+              patch('mobile.koth.play_round') as play, self.assertRaises(koth.HillError)):
+            koth.run_koth(self.config, lambda *_: None)
+        play.assert_not_called()
+
+    def test_turn_notice_only_once_per_round(self):
+        from concurrent.futures import Future
+        from unittest.mock import Mock
+        worker = Mock()
+        worker.submit.return_value = Future()
+        roles = iter(('guest', 'guest', 'guest'))
+        def heartbeat(url, ticket, body):
+            if body.get('offline'):
+                return {}
+            role = next(roles)
+            if worker.submit.called:
+                self.stop.touch()
+                worker.submit.return_value.set_result(0)
+            return dict(self.snapshot, role=role)
+        notices = []
+        with (patch('mobile.koth.prepare_files', return_value=(self.state, self.symbols)),
+              patch('mobile.koth.wait_for_match'), patch('mobile.koth.release_game'),
+              patch('mobile.koth.sync', side_effect=heartbeat), patch('mobile.koth.time.sleep'),
+              patch('mobile.koth.ThreadPoolExecutor') as pool):
+            pool.return_value.__enter__.return_value = worker
+            koth.run_koth(self.config, lambda *_: None, notices.append)
+        self.assertEqual(notices, ['Tu turno · P5 · P2'])

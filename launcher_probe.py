@@ -3,11 +3,13 @@ from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv4Address
 from math import ceil
+import os
 import secrets
 import select
 import socket
 import statistics
 import struct
+import sys
 import time
 
 import netlink
@@ -106,9 +108,12 @@ def direct(info, local, stopped):
         zaddr = bytes(6)
         if 'zerotier' in info['methods'] and local and local != '0.0.0.0':
             try:
-                networks, _ = zerotier_networks.discover()
-                if not any(n["address"] == local for n in networks):
-                    raise ValueError("inactive ZeroTier interface")
+                # Android exposes the VPN address via bind, without zerotier-cli.
+                # via_zerotier also checks the actual route before probing a peer.
+                if not (hasattr(sys, 'getandroidapilevel') or 'ANDROID_ARGUMENT' in os.environ):
+                    networks, _ = zerotier_networks.discover()
+                    if not any(n["address"] == local for n in networks):
+                        raise ValueError("inactive ZeroTier interface")
                 zt = udp(str(IPv4Address(local)))
                 zaddr = ADDR.pack(socket.inet_aton(local), zt.getsockname()[1])
                 sockets.append(zt)

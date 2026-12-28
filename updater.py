@@ -177,12 +177,19 @@ def verify_payload(path, digest, platform):
         raise UpdateError("La descarga no es un ejecutable de Windows válido.")
 
 
-def download_release(release, stage, platform, progress, cancelled):
+def download_release(release, stage, platform, progress, cancelled, *, cached=None):
     with _response(release.checksum_url, 10) as response:
         checksum_data = response.read(4097)
     if len(checksum_data) > 4096:
         raise UpdateError("El archivo SHA256 es demasiado grande.")
     digest = parse_checksum(checksum_data, release.asset_name)
+    if cached is not None and cached.is_file() and cached.stat().st_size == release.size:
+        try:
+            verify_payload(cached, digest, platform)
+        except UpdateError:
+            pass  # Keep the old file until a fresh download passes verification.
+        else:
+            return cached, digest
     payload = stage / {"windows": "payload.exe", "linux": "payload.AppImage", "android": "payload.apk"}[platform]
     count = 0
     with _response(release.asset_url, 15) as response, payload.open("xb") as target:

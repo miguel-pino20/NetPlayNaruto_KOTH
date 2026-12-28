@@ -101,8 +101,9 @@ class XInput:
 class SDLController:
     FLAGS = 0x2000  # SDL_INIT_GAMECONTROLLER
 
-    def __init__(self):
-        library = "libSDL2-2.0.so.0"
+    def __init__(self, *, embedded=False, android=False):
+        self.embedded = embedded
+        library = "libSDL2.so" if android else "libSDL2-2.0.so.0"
         if sys.platform == "win32":
             from pathlib import Path
             if getattr(sys, "frozen", False):
@@ -128,8 +129,9 @@ class SDLController:
         s.SDL_GameControllerGetButton.restype = c.c_uint8
         if s.SDL_InitSubSystem(self.FLAGS):
             raise OSError("SDL controller initialization failed")
-        s.SDL_GameControllerEventState(0)
-        s.SDL_JoystickEventState(0)
+        if not embedded:
+            s.SDL_GameControllerEventState(0)
+            s.SDL_JoystickEventState(0)
         self.pads = {}
         self.active = None
         self.scan_at = 0
@@ -152,7 +154,8 @@ class SDLController:
         now = time.monotonic()
         if not self.pads and now < self.scan_at:
             return None
-        s.SDL_PumpEvents()
+        if not getattr(self, "embedded", False):
+            s.SDL_PumpEvents()
         s.SDL_GameControllerUpdate()
         if now >= self.scan_at:
             self.scan_at = now + 1

@@ -48,6 +48,25 @@ def game_downloads(url):
     return downloads
 
 
+MAX_BIOS_SIZE = 8 * 1024 * 1024
+
+
+def fetch_bios(url):
+    """Fetch a public catalog file without sending the player's session."""
+    from urllib.request import Request, urlopen
+    from discord_auth import UA, ssl_context
+    from i18n import tr
+
+    request = Request(url, headers={"User-Agent": UA})
+    with urlopen(request, timeout=15, context=ssl_context()) as response:
+        data = response.read(MAX_BIOS_SIZE + 1)
+        if (not data or len(data) > MAX_BIOS_SIZE
+                or response.headers.get_content_type() in ("text/html", "application/xhtml+xml", "application/json")
+                or data[:256].lstrip().lower().startswith((b'<!doctype html', b'<html'))):
+            raise ValueError(tr("games.bios_invalid"))
+    return data
+
+
 class MembershipStore:
     def __init__(self, path):
         self.path = Path(path)

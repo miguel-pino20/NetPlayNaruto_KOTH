@@ -71,15 +71,21 @@ class Recorder:
             raise ValueError('UN6: pelea fuera de la serie')
         return fight
 
-    def reload(self, core, pine, tag, fight, configure, stopped):
+    def reload(self, core, pine, tag, fight, configure, stopped, *, android=False):
         from un6_selection import PreparedCore, prepare_fight
         core.put('hold', 1)
-        pine.load_state(9)
+        if stopped():
+            raise InterruptedError('UN6: serie cancelada')
+        pine.load_state(0 if android else 9)
         deadline = time.monotonic() + 15
         while not (core.frozen() and core.get('frame') == 1):
             if stopped() or time.monotonic() >= deadline:
                 raise TimeoutError('UN6: no se pudo recargar el estado')
             time.sleep(.05)
+        if stopped():
+            raise InterruptedError('UN6: serie cancelada')
+        if android and (pine.game_crc() != '688C83D6' or pine.read(0xA19A34, 4) != 0x0C07FA84):
+            raise ValueError('UN6: estado de ARMSX2 incompatible')
         configure(core)
         selection = prepare_fight(core, pine, tag, fight)
         new = Recorder(self.path.parent, pine, tag, self.progress['symbols'])

@@ -81,6 +81,16 @@ def active_events(events, *, casual):
             if event.get('status') in ('draft', 'running') and bool(event.get('casual')) == casual]
 
 
+def state_slot(game, variant=None):
+    """Return the visible ARMSX2 slot. Missing variants mean the public default."""
+    # Keep this allowlist independent of PC. The proposed UN6 slots 2 and 3
+    # share a memory signature and have not been validated on Android.
+    defaults = {'un5': 'standard', 'un6': 'original'}
+    if game not in defaults or variant not in (None, defaults[game]):
+        raise ValueError(tr('El estado configurado no es compatible.'))
+    return 1
+
+
 def event_match(details, fallback_game=None, *, event=None):
     from koth_client import KOTH_STATES
 
@@ -89,7 +99,9 @@ def event_match(details, fallback_game=None, *, event=None):
     if state:
         if state not in KOTH_STATES:
             raise ValueError(tr('El estado configurado no es compatible.'))
-        return KOTH_STATES[state]
+        match = KOTH_STATES[state]
+        state_slot(*match)
+        return match
     for source in (details, event):
         game = source.get('match_game') or source.get('game')
         if game in ('un5', 'un6'):
@@ -98,7 +110,7 @@ def event_match(details, fallback_game=None, *, event=None):
     return (fallback_game, None) if fallback_game in ('un5', 'un6') else None
 
 
-STORE_CATEGORIES = {'background': 'backgrounds', 'character': 'characters'}
+STORE_CATEGORIES = {'background': 'backgrounds', 'character': 'characters', 'banner': 'banners'}
 
 
 def appearance_store(session, preference, *, item=None):
@@ -122,14 +134,23 @@ def appearance_store(session, preference, *, item=None):
 
 
 def owned_appearance(session):
-    return {preference: {str(item['id']): item for item in appearance_store(session, preference)['items'] if item['owned']}
-            for preference in STORE_CATEGORIES}
+    from discord_auth import AccountError
+    collection = {}
+    for preference in STORE_CATEGORIES:
+        try:
+            items = appearance_store(session, preference)['items']
+        except AccountError as error:
+            if preference != 'banner' or error.code not in (404, 405):
+                raise
+            items = []
+        collection[preference] = {str(item['id']): item for item in items if item['owned']}
+    return collection
 
 
 def appearance_cache_path(directory, owner, preference, item):
     account_key = sha256(str(owner).encode()).hexdigest()
     category = STORE_CATEGORIES[preference]
-    extension = 'png' if preference == 'character' else 'jpg'
+    extension = 'jpg' if preference == 'background' else 'png'
     return Path(directory) / 'appearance' / account_key / category / f"{item['id']}-{item['image_version']}.{extension}"
 
 
@@ -150,6 +171,9 @@ def cache_appearance(directory, owner, preference, item, session):
     with opener.open(request, timeout=12) as response:
         data = response.read(maximum + 1)
     signature = b'\x89PNG\r\n\x1a\n' if preference == 'character' else b'\xff\xd8\xff'
+    if preference == 'banner':
+        # Request the static preview. Animated GIF decoding isn't shipped on mobile.
+        signature = (b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff')
     if len(data) > maximum or not data.startswith(signature):
         raise ValueError(tr('La tienda devolvió una imagen inválida.'))
     return _cache_image(path, data)
@@ -181,6 +205,12 @@ def history_portraits(directory, fights):
     with ThreadPoolExecutor(max_workers=4) as pool:
         images = pool.map(lambda path: _history_portrait(directory, path), paths)
         return {path: image for path, image in zip(paths, images) if image is not None}
+
+
+def character_portrait(directory, cid):
+    """Load a single roster image from the same cache as match history."""
+    if type(cid) is int and cid >= 0:
+        return _history_portrait(directory, f'/static/characters/{cid}.png')
 
 
 def _history_portrait(directory, source):
@@ -243,8 +273,46 @@ def make_account(server):
             self.q = queue.Queue()
             self._init_account(https_url(server))
 
-        def _load_avatar(self):
-            # This minimal interface displays names only; avoid downloading PNGs.
-            self.avatar_png = None
-
     return MobileAccount()
+
+
+def visitor_profile(response):
+    """Keep only display fields. Missing privacy flags must never expose numbers."""
+    private = response.get('private') is not False
+    profile = {key: response[key] for key in ('name', 'avatar_url', 'layout', 'background', 'character',
+                                               'village', 'country', 'badges') if key in response}
+    profile['private'] = private
+    stats = response.get('stats') or {}
+    if private:
+        profile['stats'] = {'favorites': [
+            {key: item[key] for key in ('name', 'portrait') if key in item}
+            for item in (stats.get('favorites') or [])[:5] if isinstance(item, dict) and item.get('name')
+        ]}
+    else:
+        profile['stats'] = stats if {'total', 'wins', 'losses'} <= stats.keys() else None
+        profile['un6_card'] = response.get('un6_card')
+        profile['un6_badge'] = response.get('un6_badge')
+    return profile
+
+
+def visitor_art(directory, session, player_id, profile):
+    """Resolve optional visitor media without touching the owner's equipment."""
+    from discord_auth import AccountError, fetch_avatar
+    media = {}
+    if profile.get('avatar_url'):
+        try:
+            media['avatar'] = fetch_avatar(profile['avatar_url'])
+        except AccountError:
+            pass
+    for kind in ('background', 'character'):
+        item = profile.get(kind)
+        if (not isinstance(item, dict) or type(item.get('id')) is not int or item['id'] <= 0
+                or not re.fullmatch(r'[0-9a-f]{64}', str(item.get('image_version', '')))):
+            continue
+        try:
+            media[kind] = cache_appearance(directory, f'visitor-{player_id}', kind, item, session)
+        except (OSError, ValueError):
+            pass
+    favorites = (profile.get('stats') or {}).get('favorites') or []
+    media['portraits'] = history_portraits(directory, [{'players': favorites[:5]}])
+    return media

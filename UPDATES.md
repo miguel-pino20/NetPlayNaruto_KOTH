@@ -1,7 +1,7 @@
 # Actualizaciones automáticas de los compilados
 
 Los paquetes de Windows, Linux y Android consultan las releases públicas del repositorio
-configurado al abrir la aplicación. PC comprueba antes de iniciar netplay o PCSX2; Android consulta en segundo plano y muestra un aviso.
+configurado al abrir la aplicación. PC comprueba antes de iniciar netplay o PCSX2. Android descarga en segundo plano y ofrece la instalación al terminar la partida.
 El código del actualizador está incluido desde **0.1.0A**.
 
 Cuando existe una versión posterior para la plataforma actual:
@@ -167,13 +167,16 @@ El repositorio admite prereleases porque INCLUDE_PRERELEASES está habilitado.
 
 ### Android
 
-Desde 0.1.8A consulta GitHub al abrir y permite consultar manualmente desde
-Conexión. Una versión nueva muestra aviso con Descargar/Más tarde. La descarga
-comprueba tamaño, SHA256 y estructura APK, y conserva la descarga anterior si falla.
+En la versión en desarrollo, Android consulta GitHub al abrir y descarga automáticamente
+una versión posterior publicada con su SHA-256. Ajustes conserva los controles manuales.
+El launcher comprueba tamaño, SHA-256 y estructura del APK, reutiliza una descarga
+que supera las comprobaciones y conserva el archivo anterior si falla la descarga.
 El botón Instalar entrega únicamente el APK verificado al instalador de Android
 mediante un proveedor privado de lectura. Android solicita autorizar la instalación
 desde Naruto Netplay y confirmar la actualización. No instala silenciosamente.
-La descarga e instalación se bloquean mientras la app registra una partida activa.
+La descarga puede continuar durante la partida. El aviso de instalación espera a que
+el launcher esté en primer plano y Netplay quede libre. ARMSX2 puede seguir abierto.
+La actualización no envía órdenes de parada ni consulta el puerto PINE.
 
 Los usuarios de los APK 0.4.x deben instalar 0.1.8A manualmente una vez: esos
 APKs todavía no incluyen el comprobador. La nueva versión tiene versionCode

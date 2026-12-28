@@ -1,7 +1,8 @@
-"""Opt-in, session-scoped UDP lease for the desktop P2P host."""
+"""Opt-in, session-scoped UDP lease for one P2P session."""
 from contextlib import contextmanager
 from ipaddress import IPv4Address
 from pathlib import Path
+import os
 import socket
 import struct
 import subprocess
@@ -10,6 +11,41 @@ import threading
 
 PORT = 47400
 LIFETIME = 60
+
+
+def android_route():
+    """Read the active LAN from the Android foreground service, not /proc."""
+    try:
+        from jnius import autoclass
+        context = autoclass('org.kivy.android.PythonService').mService
+        manager = context.getSystemService('connectivity')
+        network = manager.getActiveNetwork()
+        caps = manager.getNetworkCapabilities(network)
+        types = autoclass('android.net.NetworkCapabilities')
+        if (not caps or caps.hasTransport(types.TRANSPORT_VPN)
+                or not (caps.hasTransport(types.TRANSPORT_WIFI)
+                        or caps.hasTransport(types.TRANSPORT_ETHERNET))):
+            raise OSError('La reserva requiere Wi-Fi o Ethernet sin VPN.')
+        routes = manager.getLinkProperties(network).getRoutes()
+        for index in range(routes.size()):
+            route = routes.get(index)
+            gateway = route.getGateway()
+            if route.isDefaultRoute() and gateway and not gateway.isAnyLocalAddress():
+                address = gateway.getHostAddress()
+                if ':' not in address:
+                    return local_router(address), network.getNetworkHandle()
+    except OSError:
+        raise
+    except Exception as exc:
+        raise OSError('Android no pudo consultar la red activa.') from exc
+    raise OSError('No se encontró la puerta de enlace IPv4.')
+
+
+def local_router(address):
+    ip = IPv4Address(address)
+    if not ip.is_private or ip.is_loopback or ip.is_unspecified or ip.is_reserved or ip.is_link_local:
+        raise OSError('La puerta de enlace no es un router local.')
+    return str(ip)
 
 
 def gateway():
@@ -29,10 +65,7 @@ def gateway():
                 routes.append((int(fields[6]), socket.inet_ntoa(raw)))
     if not routes:
         raise OSError('No se encontró la puerta de enlace IPv4.')
-    ip = IPv4Address(min(routes)[1])
-    if not ip.is_private or ip.is_loopback or ip.is_unspecified or ip.is_reserved:
-        raise OSError('La puerta de enlace no es un router local.')
-    return str(ip)
+    return local_router(min(routes)[1])
 
 
 def request(router, lifetime):
@@ -67,15 +100,29 @@ def temporary_mapping():
     router = None
     worker = None
     seconds = 0
+    android = hasattr(sys, 'getandroidapilevel') or 'PYTHON_SERVICE_ARGUMENT' in os.environ
+    route = None
+
+    def same_network():
+        if not android:
+            return True
+        try:
+            return android_route() == route
+        except (OSError, ValueError):
+            return False
     try:
         try:
-            router = gateway()
+            if android:
+                route = android_route()
+                router = route[0]
+            else:
+                router = gateway()
             external, seconds = request(router, LIFETIME)
             if external != PORT or not 0 < seconds <= LIFETIME:
                 raise OSError('El router no concedió la reserva temporal solicitada.')
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f'NAT-PMP: {error} Se intentará P2P directo sin reserva.', flush=True)
-            if router and seconds:
+            if router and seconds and same_network():
                 release(router)
             router = None
         else:
@@ -85,6 +132,8 @@ def temporary_mapping():
                 lease = seconds
                 while not stop.wait(lease / 2):
                     try:
+                        if not same_network():
+                            raise OSError('Cambió la red activa.')
                         port, lease = request(router, LIFETIME)
                         if port != PORT or not 0 < lease <= LIFETIME:
                             raise OSError('Cambió la reserva del router.')
@@ -99,7 +148,7 @@ def temporary_mapping():
         stop.set()
         if worker:
             worker.join()
-        if router:
+        if router and same_network():
             release(router)
 
 

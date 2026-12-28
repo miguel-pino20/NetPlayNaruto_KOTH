@@ -8,7 +8,7 @@ import zipfile
 
 import release_info
 import updater
-from mobile.updates import download_update, emulator_closed_for_update
+from mobile.updates import download_update, session_blocks_install
 
 
 def apk_bytes():
@@ -21,29 +21,43 @@ def apk_bytes():
 
 class AndroidUpdateTests(unittest.TestCase):
     def test_finished_session_allows_update_even_with_pine_open(self):
-        with patch('mobile.updates.socket.create_connection') as connect:
+        with patch('socket.create_connection') as connect:
             for phase in ('stopped', 'error'):
+                self.assertFalse(session_blocks_install({'phase': phase}, True))
+            self.assertFalse(session_blocks_install({}, False))
+        connect.assert_not_called()
+
+    def test_active_service_blocks_install_even_if_emulator_is_closed(self):
+        with patch('socket.create_connection', side_effect=ConnectionRefusedError) as connect:
+            for phase in ('starting', 'preparing', 'waiting', 'playing', 'stopping', None):
                 with self.subTest(phase=phase):
-                    self.assertTrue(emulator_closed_for_update({'phase': phase}, 28011))
+                    self.assertTrue(session_blocks_install({'phase': phase, 'time': 10}, True, now=100))
         connect.assert_not_called()
 
-    def test_recent_playing_session_is_not_interrupted(self):
-        with patch('mobile.updates.socket.create_connection') as connect:
-            self.assertFalse(emulator_closed_for_update({'phase': 'playing', 'time': 95}, 28011, now=100))
-        connect.assert_not_called()
+    def test_launch_grace_period_before_android_reports_service(self):
+        state = {'phase': 'starting', 'time': 98}
+        self.assertTrue(session_blocks_install(state, False, now=100))
+        self.assertFalse(session_blocks_install(state, False, now=110))
 
-    def test_closed_emulator_is_detected_on_the_sessions_own_pine_port(self):
-        state = {'phase': 'waiting', 'time': 99, 'pine_slot': 28012}
-        with patch('mobile.updates.socket.create_connection', side_effect=ConnectionRefusedError) as connect:
-            self.assertTrue(emulator_closed_for_update(state, 28011, now=100))
-        connect.assert_called_once_with(('127.0.0.1', 28012), timeout=.25)
+    def test_recent_playing_status_survives_missing_service_report(self):
+        state = {'phase': 'playing', 'time': 99}
+        self.assertTrue(session_blocks_install(state, False, now=100))
+        self.assertFalse(session_blocks_install(state, False, now=120))
 
-    def test_open_or_unresponsive_pine_does_not_justify_stopping_the_service(self):
-        state = {'phase': 'playing', 'time': 50}
-        with patch('mobile.updates.socket.create_connection'):
-            self.assertFalse(emulator_closed_for_update(state, 28011, now=100))
-        with patch('mobile.updates.socket.create_connection', side_effect=TimeoutError):
-            self.assertFalse(emulator_closed_for_update(state, 28011, now=100))
+    def test_cached_apk_is_reverified_and_redownloaded_only_if_needed(self):
+        data = apk_bytes()
+        release = self.release(data)
+        checksum = (hashlib.sha256(data).hexdigest() + '  ' + release.asset_name + '\n').encode()
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / 'updates/latest.apk'
+            target.parent.mkdir()
+            target.write_bytes(data)
+            with patch('updater._response', side_effect=[io.BytesIO(checksum)]) as fetch:
+                self.assertEqual(download_update(root, release), target)
+                fetch.assert_called_once_with(release.checksum_url, 10)
+            target.write_bytes(b'x' * len(data))
+            with patch('updater._response', side_effect=[io.BytesIO(checksum), io.BytesIO(data)]):
+                self.assertEqual(download_update(root, release).read_bytes(), data)
 
     def release(self, payload):
         name = release_info.ASSET_NAMES['android']

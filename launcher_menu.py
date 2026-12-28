@@ -234,6 +234,9 @@ class OptionsMenu(tk.Frame):
         app._controls.show(app._controls.layout, False, False)
 
     def main(self, index=0):
+        if self.app.backend.running:
+            self.page(tr("controls.options"), [(tr("menu.help"), self.help_menu)], 0, self.close)
+            return
         self.page(tr("controls.options"), [
             (tr("options.menu"), self.styles),
             (tr("lang.label").capitalize(), self.languages),

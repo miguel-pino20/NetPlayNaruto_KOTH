@@ -126,10 +126,20 @@ class MobileBaseTests(unittest.TestCase):
             collection = owned_appearance('session')
         self.assertEqual(collection['background'], {'1': owned})
         self.assertEqual(collection['character'], {'1': owned})
+        self.assertEqual(collection['banner'], {'1': owned})
         self.assertEqual([call.args[2] for call in api.call_args_list],
-                         ['/api/netplay/store/backgrounds/', '/api/netplay/store/characters/'])
+                         ['/api/netplay/store/backgrounds/', '/api/netplay/store/characters/', '/api/netplay/store/banners/'])
         self.assertTrue(all(call.kwargs['extra_headers'] == {'X-Netplay-Session': 'session'}
                             and call.kwargs['follow_redirects'] is False for call in api.call_args_list))
+
+    def test_collection_without_banner_endpoint(self):
+        from discord_auth import AccountError
+        from mobile.backend import owned_appearance
+        with patch('mobile.backend.appearance_store', side_effect=[
+                {'items': [{'id': 9, 'owned': True}]}, {'items': []}, AccountError('missing', 404)]):
+            data = owned_appearance('demo')
+        self.assertIn('9', data['background'])
+        self.assertEqual(data['banner'], {})
 
     def test_mobile_store_purchase_sends_the_displayed_price(self):
         from mobile.backend import appearance_store
@@ -170,6 +180,35 @@ class MobileHostTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wait_for_match(config, lambda *_: None)
             emulator.load_state.assert_called_once_with(0)
+
+    def test_un5_loads_slot_one_without_un6_signature(self):
+        from mobile.host import wait_for_match
+
+        config = dict(directory='/private/mobile', game='un5', variant='standard',
+                      pine_slot=28011, stop_file='/private/mobile/host.stop')
+        with patch('mobile.host.ensure_controllers'), patch('mobile.host.time.sleep'), \
+                patch('pine.Pine') as pine, patch('core_link.resolve_base', return_value=(0, 0, {})), \
+                patch('core_link.PineCore') as core:
+            emulator = pine.return_value
+            emulator.game_crc.return_value = 'C071D4C1'
+            core.return_value.frozen.return_value = True
+            wait_for_match(config, lambda *_: None)
+            emulator.load_state.assert_called_once_with(0)
+            emulator.read.assert_not_called()
+
+    def test_unverified_slots_never_reach_pine_or_fall_back_to_original(self):
+        from mobile.backend import event_match
+        from mobile.host import wait_for_match
+
+        for variant in ('awakening', 'audio20'):
+            key = 'un6-' + variant
+            with self.subTest(variant=variant), patch('pine.Pine') as pine, \
+                    patch.dict('koth_client.KOTH_STATES', {key: ('un6', variant)}):
+                with self.assertRaises(ValueError):
+                    event_match({'match_state': key}, 'un6')
+                with self.assertRaises(ValueError):
+                    wait_for_match(dict(game='un6', variant=variant), lambda *_: None)
+                pine.assert_not_called()
 
     def test_zerotier_guest_matches_the_host_state(self):
         from mobile.host import zerotier_guest_state
@@ -243,6 +282,18 @@ class MobileHostTests(unittest.TestCase):
         self.assertIn('--relay-only', args)
         self.assertNotIn('--bind-address', args)
         self.assertEqual(args[args.index('--room-file') + 1], '/private/mobile/host-room.json')
+
+    def test_mobile_challenge_matches_desktop_private_arguments(self):
+        from mobile.host import session_arguments
+        for role in ('host', 'guest'):
+            config = dict(directory='/tmp', game='un6', transport='challenge', role=role,
+                          pine_slot=28011, test_code='0123456789ab', stop_file='stop')
+            args = session_arguments(config)
+            self.assertEqual(args[args.index('--private-test') + 1], config['test_code'])
+            self.assertEqual('--no-announce' in args, role == 'host')
+            self.assertEqual('--no-share-state' in args, role == 'host')
+            with self.assertRaises(ValueError):
+                session_arguments(dict(config, test_code='broken'))
 
     def test_host_rejects_invalid_game_before_accessing_emulator(self):
         from mobile.host import paths

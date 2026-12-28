@@ -60,7 +60,9 @@ def create_overlay(config):
                     write_json(position, {'x': params.x, 'y': params.y}, private=True)
                 elif time.monotonic() - self.down >= 1:
                     Path(config['stop_file']).touch()
-                    state['view'].setText(String('Deteniendo ' + player + '…'))
+                    state['view'].setText(String(tr('Deteniendo {player}…', player=player)))
+            if action in (1, 3) and hasattr(self, 'down'):
+                del self.down
             return True
 
     class Add(PythonJavaClass):
@@ -83,7 +85,7 @@ def create_overlay(config):
                 params.y = int(max(0, min(metrics.heightPixels - height, saved.get('y', 10 * density))))
                 params.alpha = 0.75
                 text = TextView(service)
-                text.setText(String(player + ' · mantener: parar'))
+                text.setText(String(tr('{player} · mantener: parar', player=player)))
                 text.setTextSize(11.0)
                 text.setTextColor(Color.WHITE)
                 text.setBackgroundColor(Color.parseColor('#CC10243B'))

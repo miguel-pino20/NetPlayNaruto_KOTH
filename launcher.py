@@ -29,7 +29,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 from urllib.error import HTTPError
-from urllib.request import HTTPSHandler, Request, build_opener, urlopen
+from urllib.request import HTTPSHandler, Request, build_opener
 
 from release_info import VERSION
 
@@ -51,7 +51,7 @@ import spectator
 from rooms import RoomListener, django_rooms, uses_interface
 from discord_auth import UA, NoRedirect, api_call, ssl_context
 from i18n import has, tr
-from koth_client import DEFAULT_URL, KOTH_STATES, event_for_ticket, game_downloads
+from koth_client import DEFAULT_URL, KOTH_STATES, event_for_ticket, fetch_bios, game_downloads
 from launcher_account import NinjaOrigin, ninja_request, DiscordDialog, FightHistory, ProfileCache, StoreView
 from launcher_profile import ProfileView, fit_scene
 from launcher_core import SERVER_ADDR
@@ -64,17 +64,8 @@ from launcher_theme import (ACCENT, ACCENT_HI, BG, BLUE, BORDER, COLORS, DIM, GR
 ROW_AV = 30                                               # lado do avatar (px) na lista de salas
 GUEST_PAD = " " * 11                                      # recuo do nome do guest (espaco do avatar)
 
-MAX_BIOS_SIZE = 8 * 1024 * 1024
-
-
 def save_bios(url, destination):
-    request = Request(url, headers={"User-Agent": UA})
-    with urlopen(request, timeout=15, context=ssl_context()) as response:
-        data = response.read(MAX_BIOS_SIZE + 1)
-        if not data or len(data) > MAX_BIOS_SIZE or response.headers.get_content_type() in (
-                "text/html", "application/xhtml+xml", "application/json"):
-            raise ValueError(tr("games.bios_invalid"))
-
+    data = fetch_bios(url)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
         temporary = Path(output.name)
         try:
@@ -907,9 +898,7 @@ class Launcher(tk.Tk):
         child = next((w for w in (self._form, self._zt_settings, self.dialog, self.console_window)
                       if w and top == str(w) and hasattr(w, "navigate")), None)
         in_settings = child and str(self.tk.call("grab", "current", self)) in ("", str(child))
-        # While the launcher itself has focus, FT3 can be stopped with the pad.
-        if ((self.backend.running and not self.ranked_queue.trial)
-                or (not in_settings and (top != self._w or self._other_grab()))):
+        if not in_settings and (top != self._w or self._other_grab()):
             self._pad_input.reset()
         else:
             key = self._pad_input.step(self._menu_pad.poll(), time.monotonic())
@@ -919,7 +908,8 @@ class Launcher(tk.Tk):
                 self._controls.show(self._menu_pad.layout)
                 if in_settings:
                     child.navigate(key)
-                else:
+                elif (not self.backend.running or self.ranked_queue.trial
+                      or self._options or key == "options"):
                     self._menu_key(key)
         self.after(32, self._poll_menu_pad)
 
@@ -958,8 +948,7 @@ class Launcher(tk.Tk):
             self._options.navigate(key)
             return "break"
         if key == "options":
-            if not self.backend.running:
-                self._options = OptionsMenu(self)
+            self._options = OptionsMenu(self)
             return "break"
         if key == "social":
             if self.players_panel.winfo_ismapped() and self.players_panel.players:
@@ -1399,7 +1388,8 @@ class Launcher(tk.Tk):
             panel.controls([login])
             return
         bars = {}
-        for key, goal in (("total", 3), ("wins", 5)):
+        from profile_summary import MISSION_GOALS
+        for key, goal in MISSION_GOALS:
             label = tk.Label(body, bg=PANEL, fg=TEXT, font=("Segoe UI", 11, "bold"))
             label.pack(anchor="w", pady=(10, 4))
             progress = ttk.Progressbar(body, maximum=goal)
@@ -2502,6 +2492,7 @@ class Launcher(tk.Tk):
         if self.console_window is not None:
             self.console_window.deiconify()
             self.console_window.lift()
+            self.console_window.focus_set()
             return
         window = self.console_window = tk.Toplevel(self, bg=BG)
         window.title(tr("menu.logs"))
@@ -2538,7 +2529,7 @@ class Launcher(tk.Tk):
         for text, tag in self._history:
             self._write(text, tag)
         buttons = list(reversed(top.pack_slaves()))
-        index = 0
+        index = 1  # Copy logs
 
         def navigate(key):
             nonlocal index
@@ -3216,7 +3207,7 @@ class Launcher(tk.Tk):
         if self._emulator is not session:
             return
         if self.backend.running:
-            if session.process is not None and session.process.poll() is not None:
+            if session.exited():
                 self._close_emulator()
                 self._log(tr("boot.closed"), "info")
                 self.stop()
@@ -3558,9 +3549,11 @@ class Launcher(tk.Tk):
     def _write(self, text, tag=None):
         if self.console_window is None:
             return
+        follow = self.console.yview()[1] >= .999 and not self.console.tag_ranges("sel")
         self.console.configure(state="normal")
         self.console.insert("end", text.rstrip() + "\n", tag or ())
-        self.console.see("end")
+        if follow:
+            self.console.see("end")
         self.console.configure(state="disabled")
 
     def _log(self, text, tag=None):
@@ -3624,7 +3617,7 @@ class Launcher(tk.Tk):
     # ================================================================ acoes
     def _spawn(self, args, label, allow_missing_symbols=False, session_env=None, *, cfg=None):
         session = self._emulator
-        if session and session.process is not None and session.process.poll() is not None:
+        if session and session.exited():
             self._close_emulator()
             self._set_buttons(False)
             self._set_status("READY", MUTED)
