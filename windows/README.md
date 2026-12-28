@@ -60,12 +60,15 @@ funcionamiento habitual. Consulta [actualizaciones automáticas](../UPDATES.md).
 
 ## Construir en Windows
 
-Con Python de Windows x64 (3.11 o posterior) instalado y acceso a Internet,
-desde la raíz del proyecto:
+Instala Python 3.13 x64 con Tcl/Tk y pip. Abre **build.bat** junto a
+**build.sh** con doble clic o ejecuta `./build.bat` desde PowerShell.
+El script busca Python x64 de 3.11 a 3.15 y da preferencia a 3.13.
+La versión del launcher se toma de `release_info.py`.
 
-```powershell
-py windows/build_windows.py
-```
+La compilación normal descarga las dependencias. Si ya tienes todos los
+wheels compatibles, puedes usar `./build.bat --wheel-dir "C:\Mis wheels"`.
+Al terminar, encontrarás `UN5-Netplay-Windows-x64.exe` y su archivo
+`.sha256` en `dist`. El script comprueba la suma antes de indicar que terminó.
 
 El constructor crea un entorno virtual aislado en `build/windows/venv`, instala
 las versiones fijadas en `windows/requirements-build.txt` y genera el `.exe`
