@@ -1,8 +1,8 @@
 """Set these values before building and publishing a numbered GitHub release."""
 
-VERSION = "1.0.13B"
+VERSION = "1.0.14B"
 # Increase for every Android release, even when changing the visible numbering.
-ANDROID_VERSION_CODE = 1026442
+ANDROID_VERSION_CODE = 1026443
 REPOSITORY = "miguel-pino20/NetPlayNaruto_KOTH"
 INCLUDE_PRERELEASES = True
 
