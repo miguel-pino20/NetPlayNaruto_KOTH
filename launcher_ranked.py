@@ -229,23 +229,26 @@ def read_roster(session):
                         extra_headers={"X-Netplay-Session": session}, follow_redirects=False)
     except AccountError as exc:
         if exc.code in (401, 403):
-            return [], "rank.expired", []
+            return [], "rank.expired", [], None
         if exc.code in (404, 405):
-            return [], "rank.update", []
+            return [], "rank.update", [], None
         raise
     return parse_roster(data)
 
 
-def save_lineup(session, picks):
-    if len(picks) != 5 or None in picks or len(set(picks)) != 5:
+def save_lineup(session, picks, shuffle=None):
+    if len(picks) != 5 or None in picks or len(set(picks) - {0}) != 5 - picks.count(0):
         return "lineup.hint"
+    body = {"lineup": picks}
+    if shuffle is not None:
+        body["shuffle"] = shuffle
     try:
-        result = api_call(DEFAULT_URL, "POST", ROSTER_PATH, body={"lineup": picks},
+        result = api_call(DEFAULT_URL, "POST", ROSTER_PATH, body=body,
                           extra_headers={"X-Netplay-Session": session}, follow_redirects=False)
     except AccountError as exc:
         return {409: "lineup.changed", 401: "rank.expired", 403: "rank.expired",
                 405: "lineup.update"}.get(exc.code, "lineup.error")
-    return "lineup.saved" if isinstance(result, dict) and result.get("lineup") == picks else "lineup.error"
+    return "lineup.saved" if isinstance(result, dict) and result.get("lineup") == picks and result.get("shuffle") is shuffle else "lineup.error"
 
 
 class CharacterPicker(tk.Canvas):
@@ -260,6 +263,7 @@ class CharacterPicker(tk.Canvas):
         self.pending = set()
         self.tiles = {}
         self.thumbnails = {}
+        self.shuffle = self.saved_shuffle = None
         self.saved = [None] * 5
         self.picks = self.saved.copy()
         self.slot = 0
@@ -286,11 +290,14 @@ class CharacterPicker(tk.Canvas):
             if session != self.panel.app.backend.session or self.panel.board is not self:
                 return
             self.busy = False
-            self.rows, self.message, saved = result if result and not error else ([], "roster.error", [])
+            self.rows, self.message, saved, shuffle = result if result and not error else ([], "roster.error", [], None)
             self.by_id = {item["id"]: i for i, item in enumerate(self.rows)}
             if self.rows or self.message == "roster.empty":
                 self.note = None
                 dirty = self.picks != self.saved
+                if self.shuffle == self.saved_shuffle or shuffle is None:
+                    self.shuffle = shuffle
+                self.saved_shuffle = shuffle
                 self.saved = saved or [None] * 5
                 source = self.picks if dirty else self.saved
                 self.picks = [cid if cid in self.by_id else None for cid in source]
@@ -309,6 +316,7 @@ class CharacterPicker(tk.Canvas):
             return
         session = self.panel.session
         picks = self.picks.copy()
+        shuffle = self.shuffle
         self.busy = True
         self.note = "lineup.saving"
         self.render()
@@ -324,9 +332,10 @@ class CharacterPicker(tk.Canvas):
             self.note = result if result and not error else "lineup.error"
             if self.note == "lineup.saved":
                 self.saved = picks
+                self.saved_shuffle = shuffle
             self.render()
 
-        self.panel.app._window_task(self, lambda: save_lineup(session, picks), done)
+        self.panel.app._window_task(self, lambda: save_lineup(session, picks, shuffle), done)
 
     def back(self):
         if self.editing:
@@ -345,19 +354,24 @@ class CharacterPicker(tk.Canvas):
             return
         if not self.editing:
             if key == "accept":
+                if self.slot == 6:
+                    self.shuffle = not self.shuffle
+                    self.note = None
+                    self.render()
+                    return
                 if self.slot == 5:
                     self.save()
                     return
                 self.editing = True
-                self.index = self.by_id.get(self.picks[self.slot], self.index)
+                self.index = self.by_id.get(self.picks[self.slot], 0)
                 self.index = min(self.index, len(self.rows)-1)
             elif key in ("left", "right"):
-                self.slot = (self.slot + (1 if key == "right" else -1)) % 6
+                self.slot = (self.slot + (1 if key == "right" else -1)) % (7 if self.shuffle is not None else 6)
             elif key in ("down", "up"):
-                self.slot = 0 if self.slot == 5 else 5
+                self.slot = 0 if self.slot >= 5 else 5
         elif key == "accept":
             cid = self.rows[self.index]["id"]
-            if cid in self.picks and self.picks[self.slot] != cid:
+            if cid and cid in self.picks and self.picks[self.slot] != cid:
                 self.render()
                 return
             self.picks[self.slot] = cid
@@ -398,8 +412,8 @@ class CharacterPicker(tk.Canvas):
         if width < 280 or height < 200:
             return
         w = (width-40)//5 - 8
-        h = min(360, height-160)
-        y = (height-h-50)//2
+        h = min(360, height-190)
+        y = (height-h-56)//2
         self.lineup_images = []
         text(width-20, 27, f"{5-self.picks.count(None)} / 5", MUTED, 15, "e")
         for slot, cid in enumerate(self.picks):
@@ -422,14 +436,21 @@ class CharacterPicker(tk.Canvas):
                 self.create_image(x+w/2, y+h-60, image=photo, anchor="s")
             text(x+w/2, y+h-37, row["name"], TEXT, 12, width=w-10, justify="center")
             text(x+w/2, y+h-12, row["code"].upper(), MUTED, 12)
-        active = self.slot == 5
-        self.slots[5] = width/2-105, y+h+12, 210, 36
-        self.create_rectangle(width/2-105, y+h+12, width/2+105, y+h+48,
-                              fill=ACCENT if active else BG, outline=BORDER)
-        text(width/2, y+h+30, tr("lineup.save"), BG if active else TEXT)
-        note = self.note or ("lineup.draft" if self.picks != self.saved else "lineup.hint")
+        actions = [(5, tr("lineup.save"))]
+        if self.shuffle is not None:
+            actions.append((6, ("[x] " if self.shuffle else "[ ] ") + tr("lineup.shuffle")))
+        size = min(220, (width-24)//len(actions))
+        for i, (slot, label) in enumerate(actions):
+            x = (width-size*len(actions))/2 + i*size
+            active = self.slot == slot
+            self.slots[slot] = x, y+h+12, size-6, 36
+            self.create_rectangle(x, y+h+12, x+size-6, y+h+48,
+                                  fill=ACCENT if active else BG, outline=BORDER)
+            text(x+size/2-3, y+h+30, label, BG if active else TEXT, 14, width=size-10)
+        dirty = self.picks != self.saved or self.shuffle != self.saved_shuffle
+        note = self.note or ("lineup.draft" if dirty else "lineup.hint")
         text(width/2, y+h+68, tr(note), GREEN if note == "lineup.saved" else ACCENT, 13)
-        text(width/2, y+h+88, tr("roster.preview"), MUTED, 12)
+        text(width/2, y+h+88, tr("lineup.draw" if 0 in self.picks else "roster.preview"), MUTED, 12)
         self.request_photos()
 
     def request_photos(self):
@@ -438,7 +459,7 @@ class CharacterPicker(tk.Canvas):
             if len(self.pending) >= 4:
                 break
             cid = self.rows[index]["id"]
-            if cid in self.pending or cid in self.photos:
+            if not cid or cid in self.pending or cid in self.photos:
                 continue
             self.pending.add(cid)
 
@@ -507,15 +528,15 @@ class CharacterPicker(tk.Canvas):
                  12, width=w-10, justify="center")
             if row["id"] == self.picks[self.slot]:
                 text(x+9, y+13, "✓", GREEN, 17, "w")
-            elif row["id"] in self.picks:
+            elif row["id"] and row["id"] in self.picks:
                 text(x+9, y+13, tr("lineup.fight", number=self.picks.index(row["id"])+1), ACCENT, 13, "w")
         controls = self.panel.app._controls
         hint = controls.CATEGORY.get(controls.layout, "Q/E")
         text(55, height-24, "◀", ACCENT, 20)
         text(width-55, height-24, "▶", ACCENT, 20)
-        text(width/2, height-33, f"{hint}     {page+1} / {pages}     ·     {len(self.rows)} " + tr("roster.allowed"))
+        text(width/2, height-33, f"{hint}     {page+1} / {pages}     ·     {len(self.rows) - int(0 in self.by_id)} " + tr("roster.allowed"))
         cid = self.rows[self.index]["id"]
-        used = cid in self.picks and cid != self.picks[self.slot]
+        used = cid and cid in self.picks and cid != self.picks[self.slot]
         text(width/2, height-14, tr("lineup.used", number=self.picks.index(cid)+1) if used
              else tr("roster.preview"), ACCENT if used else MUTED, 12)
         self.request_photos()

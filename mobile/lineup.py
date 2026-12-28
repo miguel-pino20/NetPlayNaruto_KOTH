@@ -66,6 +66,9 @@ class Lineup:
             return
         row = self.rows[self.indices[cid]]
         card.code.text = row['code'].upper()
+        if cid == 0:
+            card.text = tr('lineup.random')
+            return
         card.text = f"{cid} · {row['name']}"
         if cid in self.photos:
             card.photo.source = self.photos[cid]
@@ -104,7 +107,7 @@ class Lineup:
         cards = []
 
         def select(cid):
-            if cid in self.picks and self.picks[slot] != cid:
+            if cid and cid in self.picks and self.picks[slot] != cid:
                 dialog.title = tr('lineup.used', number=self.picks.index(cid)+1)
                 return
             self.picks[slot] = cid
@@ -138,7 +141,7 @@ class Lineup:
                 if cid == self.picks[slot]:
                     card.background_color = (.13, .38, .34, 1)
                 self.fill(card, cid)
-                if cid in self.picks and cid != self.picks[slot]:
+                if cid and cid in self.picks and cid != self.picks[slot]:
                     card.text = tr('lineup.used', number=self.picks.index(cid)+1)
                     card.background_color = (.32, .19, .13, 1)
                 cards.append(card)

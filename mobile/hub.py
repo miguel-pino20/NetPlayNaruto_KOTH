@@ -510,7 +510,7 @@ class Hub:
 
     def lineup(self, data):
         from ranked_roster import parse_roster
-        rows, error, saved = parse_roster(data)
+        rows, error, saved, shuffle = parse_roster(data)
         page = self.pages['lineup']
         if error:
             self.app.label_in(page, 'No se pudo cargar la lista de personajes.', 16, 44)
@@ -528,11 +528,22 @@ class Hub:
             if None in picks:
                 self.app.say(tr('lineup.hint'))
                 return
+            body = {'lineup': picks}
+            if shuffle is not None:
+                body['shuffle'] = shuffle
             def confirm(result):
-                self.app.say('Alineación guardada.' if result.get('lineup') == picks else
+                ok = result.get('lineup') == picks and result.get('shuffle') is body.get('shuffle')
+                self.app.say('Alineación guardada.' if ok else
                              'No se confirmó la alineación. Actualiza la lista.')
-            self.job(lambda s: request(s, 'ranked/un6/characters/', {'lineup': picks}), confirm)
-        save_button = self.app.button(page, 'Guardar', save)
+            self.job(lambda s: request(s, 'ranked/un6/characters/', body), confirm)
+        actions = self.row(page)
+        def toggle():
+            nonlocal shuffle
+            shuffle = not shuffle
+            check.text = ('[x] ' if shuffle else '[ ] ') + tr('lineup.shuffle')
+        if shuffle is not None:
+            check = self.app.button(actions, ('[x] ' if shuffle else '[ ] ') + tr('lineup.shuffle'), toggle)
+        save_button = self.app.button(actions, 'Guardar', save)
         save_button.background_color = (1, .54, .21, 1)
         save_button.color = (.04, .06, .10, 1)
 

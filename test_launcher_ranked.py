@@ -101,7 +101,7 @@ class RosterTests(unittest.TestCase):
         from launcher_ranked import read_roster
         normal = dict(id=36, code="tyy", name="Tayuya")
         api.return_value = dict(lineup=[], characters=[normal, dict(id=54, code="tyv", name="Tayuya")])
-        self.assertEqual(read_roster("demo"), ([normal], None, []))
+        self.assertEqual(read_roster("demo"), ([normal], None, [], None))
         api.assert_called_once_with(
             ANY, "GET", "/api/netplay/ranked/un6/characters/",
             extra_headers={"X-Netplay-Session": "demo"}, follow_redirects=False)
@@ -110,9 +110,9 @@ class RosterTests(unittest.TestCase):
     def test_no_offline_fallback(self, api):
         from launcher_ranked import read_roster
         api.return_value = dict(characters=[], lineup=[])
-        self.assertEqual(read_roster("demo"), ([], "roster.empty", []))
+        self.assertEqual(read_roster("demo"), ([], "roster.empty", [], None))
         api.return_value = dict(characters=[dict(id=36, code="tyv", name="Tayuya")])
-        self.assertEqual(read_roster("demo"), ([], "roster.error", []))
+        self.assertEqual(read_roster("demo"), ([], "roster.error", [], None))
 
     def test_grid_boundaries_and_last_page(self):
         from launcher_ranked import roster_move
@@ -132,10 +132,10 @@ class RosterTests(unittest.TestCase):
         CharacterPicker.load(picker)
         done = panel.app._window_task.call_args.args[2]
         panel.app.backend.session = "other"
-        done(([], "roster.empty", []), None)
+        done(([], "roster.empty", [], None), None)
         self.assertTrue(picker.busy)
         panel.app.backend.session = "demo"
-        done(([dict(id=41)], None, []), None)
+        done(([dict(id=41)], None, [], None), None)
         self.assertEqual(picker.picks, [None, 41, None, 41, 41])
         self.assertEqual(picker.slot, 0)
 
@@ -178,3 +178,34 @@ class RosterTests(unittest.TestCase):
         press(0)
         self.assertEqual(picker.picks, [36, 6, None, None, None])
         self.assertEqual(picker.slot, 2)
+
+    @patch("launcher_ranked.api_call")
+    def test_random_slots_and_shuffle_virtual_pad(self, api):
+        from launcher_gamepad import SDLController
+        from launcher_ranked import CharacterPicker, read_roster
+        api.return_value = dict(characters=[dict(id=36, code="tyy", name="Tayuya")],
+                                lineup=[36, 0, 0, 0, 0], shuffle=False)
+        rows, message, picks, shuffle = read_roster("demo")
+        self.assertIsNone(message)
+        self.assertEqual(picks, [36, 0, 0, 0, 0])
+        picker = Mock(busy=False, rows=rows, index=0, saved=picks,
+                      picks=[36, None, None, None, None], slot=1, editing=False,
+                      by_id={0: 0, 36: 1}, shuffle=shuffle)
+        picker.save.side_effect = lambda: CharacterPicker.save(picker)
+        pad = Mock()
+        def press(button):
+            pad.s.SDL_GameControllerGetButton.side_effect = lambda _, n: n == button
+            CharacterPicker.navigate(picker, SDLController._read(pad, None))
+        for _ in range(4):
+            press(0)
+            press(0)
+        self.assertEqual(picker.picks, picks)
+        press(14)
+        press(0)
+        self.assertIs(picker.shuffle, True)
+        press(13)
+        press(0)
+        api.return_value = dict(lineup=picks, shuffle=True)
+        job = picker.panel.app._window_task.call_args.args[1]
+        self.assertEqual(job(), "lineup.saved")
+        self.assertEqual(api.call_args.kwargs["body"], api.return_value)

@@ -8,7 +8,7 @@ TRANSFORMATIONS = frozenset(range(47, 57)) | {73, 75}
 def parse_roster(data):
     rows = data.get("characters") if isinstance(data, dict) else None
     if not isinstance(rows, list):
-        return [], "roster.error", []
+        return [], "roster.error", [], None
     catalog = json.loads(Path(__file__).with_name("chars_un6.json").read_text(encoding="utf8"))["characters"]
     seen = set()
     for row in rows:
@@ -16,17 +16,23 @@ def parse_roster(data):
         if (type(cid) is not int or cid in seen or str(cid) not in catalog
                 or row.get("code") != catalog[str(cid)]["code"]
                 or not isinstance(row.get("name"), str) or not row["name"].strip()):
-            return [], "roster.error", []
+            return [], "roster.error", [], None
         seen.add(cid)
     rows = [row for row in rows if row["id"] not in TRANSFORMATIONS]
     saved = data.get("lineup")
     if saved is None:
-        return [], "lineup.update", []
+        return [], "lineup.update", [], None
     if (not isinstance(saved, list) or len(saved) not in (0, 5)
             or any(cid is not None and type(cid) is not int for cid in saved)):
-        return [], "roster.error", []
-    saved = [cid if cid not in saved[:i] else None for i, cid in enumerate(saved)]
-    return rows, None if rows else "roster.empty", saved
+        return [], "roster.error", [], None
+    saved = [cid if cid == 0 or cid not in saved[:i] else None for i, cid in enumerate(saved)]
+    shuffle = data.get("shuffle")
+    if shuffle is not None and type(shuffle) is not bool:
+        return [], "roster.error", [], None
+    if rows and shuffle is not None:
+        from i18n import tr
+        rows.insert(0, dict(id=0, code="?", name=tr("lineup.random")))
+    return rows, None if rows else "roster.empty", saved, shuffle
 
 
 COLORS = ("#efac78", "#4bd795", "#53adff", "#b28efa", "#ff6574",

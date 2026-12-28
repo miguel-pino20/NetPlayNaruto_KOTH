@@ -3101,7 +3101,7 @@ class MobileLayoutTest(unittest.TestCase):
         rating = dict(game='UN6', season=1, placed=True, placement_count=5, placement_total=5,
                       rank=dict(name='Genin', division='II', tier=1, progress=25, remaining=75),
                       wins=8, losses=2, streak=3, best_streak=5, win_rate=80, pc=425, peak_pc=458)
-        roster = dict(lineup=[1]*5, characters=[dict(id=1, code='nrt', name='Naruto'),
+        roster = dict(shuffle=False, lineup=[1]*5, characters=[dict(id=1, code='nrt', name='Naruto'),
                                                 dict(id=2, code='ssk', name='Sasuke')])
         import json
         catalog = json.loads((Path(__file__).resolve().parents[1] / 'chars_un6.json').read_text())
@@ -3115,7 +3115,7 @@ class MobileLayoutTest(unittest.TestCase):
                 return rating
             self.assertEqual(endpoint, 'ranked/un6/characters/')
             if body is not None:
-                sent.append(body['lineup'])
+                sent.append(body.copy())
                 return body
             return roster
 
@@ -3160,10 +3160,21 @@ class MobileLayoutTest(unittest.TestCase):
                 tap(picker) if touch else press(0)
                 settle()
             number = slots.index(picker)
+            if number >= 3:
+                if touch:
+                    choose(tr('lineup.random'))
+                else:
+                    self.assertEqual(nav.focus.text, tr('lineup.random'))
+                    press(0)
+                settle()
+                self.assertEqual(picker.cid, 0)
+                self.assertIs(nav.focus, picker)
+                continue
             if number == 1:
                 if touch:
                     choose(tr('lineup.used', number=1))
                 else:
+                    press(14)
                     press(14)
                     press(0)
                 settle()
@@ -3174,7 +3185,7 @@ class MobileLayoutTest(unittest.TestCase):
             if touch:
                 choose(label)
             else:
-                for _ in range(number+1-int(number == 1)):
+                for _ in range((1, 1, 4)[number]):
                     press(14)
                 self.assertEqual(nav.focus.text, label)
                 press(0)
@@ -3185,8 +3196,9 @@ class MobileLayoutTest(unittest.TestCase):
                 self.assertEqual(picker.photo.opacity, 1)
                 self.assertEqual(picker.code.opacity, 0)
             self.assertIs(nav.focus, picker)
+        choose('[ ] ' + tr('lineup.shuffle'))
         choose('Guardar')
-        self.assertEqual(sent, [[row['id'] for row in roster['characters'][1:6]]])
+        self.assertEqual(sent, [dict(lineup=[row['id'] for row in roster['characters'][1:4]] + [0, 0], shuffle=True)])
         if touch:
             tap(next(w for w in controls(nav.root) if w.text == 'Atrás'))
         else:
